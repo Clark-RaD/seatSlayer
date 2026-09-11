@@ -27,7 +27,7 @@
 #include <sched.h>
 
 #include <ecrt.h>
-
+#include <stdlib.h>
 
 /* ------------------------------------------------------------------------- */
 /* EtherCAT device                                                            */
@@ -439,6 +439,10 @@ int main(void)
 
     struct timespec wakeup_time;
 
+    system("ls -la ./venv/bin/python3");
+    system("pwd");
+    //int guiLaunch = system("source ./venv/bin/python3 seatReaperTestGUI.py");
+    int guiLaunch = system("/home/rad/seatSlayer/testing/venv/bin/python3 /home/rad/seatSlayer/testing/seatReaperTestGUI.py");
 
     signal(SIGINT, signal_handler);
     signal(SIGTERM, signal_handler);
