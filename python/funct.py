@@ -17,8 +17,8 @@ from dataclasses import dataclass
 # First 8-output module. The letter matches the terminal marking, A through H.
 # A second module is do2_a through do2_h, append after these.
 OUTPUTS = (
-    "do1_a", "do1_b", "do1_c", "do1_d",
-    "do1_e", "do1_f", "do1_g", "do1_h",
+    "do1_a", "do1_e", "do1_b", "do1_f",
+    "do1_c", "do1_g", "do1_d", "do1_h",
 )
 
 # Change these if the input module is numbered instead of lettered.
@@ -33,9 +33,6 @@ ACTUATORS = {
     "pull": {"extend": "do1_c", "retract": "do1_d", "max_hold_s": 30.0},
 }
 
-_stop_loop = False
-_cycle_count = 0
-_loop_running = False
 
 
 @dataclass(frozen=True)
@@ -54,6 +51,7 @@ class Actuation:
     bits: tuple[int, ...]
 
 
+@dataclass(frozen=True)
 class LoopRequest:
     """A request for the sequencer to run a predefined sequence.
     
@@ -79,8 +77,6 @@ def run_loop(cycles: int, sequence: str, gap_s: float = 0.0) -> LoopRequest:
     A cycle count below 1, a negative gap, or an unknown sequence is
     rejected before the request is returned.
     """
-    global _stop_loop
-    stop_loop = False
 
     if cycles < 1:
         raise ValueError("cycles must be >= 1")
@@ -89,23 +85,6 @@ def run_loop(cycles: int, sequence: str, gap_s: float = 0.0) -> LoopRequest:
     if sequence not in SEQUENCES:
         raise ValueError(f"unknown sequence {sequence!r}")
     return LoopRequest(sequence, cycles, gap_s)
-
-
-def request_stop_loop() -> bool:
-    """Ask the sequencer not to start another cycle.
-
-    The current cycle finishes, including its phases. The gap after that
-    cycle is skipped, and the remaining cycles are not run. Outputs are
-    left as the sequence left them. Call stop() to force the terminals off.
-
-    Returns True so a caller can see that the request was recorded. A
-    second call while the flag is already set does nothing. run_loop()
-    clears the flag when a new run starts, so an old request cannot stop
-    the next run.
-    """
-    global _stop_loop
-    _stop_loop = True
-    return _stop_loop
 
 
 def reset_cycle_count() -> int:
@@ -153,7 +132,7 @@ def retract(*actuators: str, duration_s: float | None = None) -> Actuation:
     return _call("retract", actuators, duration_s)
 
 
-def stop(*actuators: str) ->:
+def stop(*actuators: str) -> Actuation:
     """Force the named cylinders off, or force every terminal off.
     
     stop("drop") clears both of that cylinders terminals and leaves
@@ -202,7 +181,7 @@ def _call(action: str, actuators: tuple[str, ...], duration_s: float | None) -> 
                 bits[channel] = 0
             else:
                 bits[channel] = 1 if column == action else 0
-    ordered = truple(bits[channel] for channel in OUTPUTS)
+    ordered = tuple(bits[channel] for channel in OUTPUTS)
     return Actuation(action, names, duration_s, ordered)
 
 

@@ -1,0 +1,209 @@
+"""Index a sequence and report current phase.
+
+The sequencer does not decide which actuators move. sequence.py did that.
+It does not write shared memory. engine.py applies the current phase.
+A phase ends on its own condition: time now, an input later.
+"""
+
+
+from __future__ import annotations
+
+import time
+from sequence import Phase, Sequence
+
+
+class Sequencer:
+    """Hold the phase index, the finished-cycle count, and the stop request.
+
+    current_n is how many cycles have finished. stop_requested lets the
+    current cycle finish and then refuses the next one. gap_s is the pause
+    between cycles. The last cycle does not pause.
+    """
+
+    def __init__(self) -> None:
+        self._sequence: Sequence | None = None
+        self._index = 0
+        self._current_n = 0
+        self._cycles = 0
+        self._gap_s = 0.0
+        self._running = False
+        self._stop_requested = False
+        self._in_gap = False
+        self._phase_started: float | None = None
+
+
+    def load(self, sequence: Sequence, cycles: int, gap_s: float = 0.0) -> None:
+        """Store a sequence. Do not start it.
+
+        cycles is the count from run_loop(). gap_s is the wait between
+        cycles. A load while a sequence is running is rejected, so a new
+        request cannot replace the phase that is already in progress.
+        current_n is left as it is. reset_cycle_count() is what zeros it.
+        """
+        if self._running:
+            raise RuntimeError("cannot load while a sequence is running")
+        if cycles < 1:
+            raise ValueError("cycles must be >= 1")
+        if gap_s < 0:
+            raise ValueError("gap_s must be >= 0")
+        self._sequence = sequence
+        self._cycles = cycles
+        self._gap_s = gap_s
+        self._index = 0
+        self._in_gap = False
+        self._phase_started = None
+        self._stop_requested = False
+
+
+    def start(self, now: float | None = None) -> Phase:
+        """Begin at phase 0 of the loaded sequence.
+
+        The returned phase is the one the engine should apply. now is the
+        clock the phase will be timed against. Omit it to use time.monotonic().
+        current_n is not cleared. A start with nothing loaded, or a start while
+        already running, is rejected.
+
+        A stop request from an earlier run is cleared here. request_stop_loop()
+        during this run sets it agian.
+        """
+        if self._sequence is None:
+            raise RuntimeError("no sequence loaded")
+        if self._running:
+            raise RuntimeError("sequence is already running")
+        self._running = True
+        self._stop_requested = False
+        self._in_gap = False
+        self._index = 0
+        self._phase_started = time.monotonic() if now is None else now
+        phase = self._sequence.phases[self._index]
+        return phase
+
+
+    def tick(
+        self,
+        now: float | None = None,
+        inputs: dict[str, int] | None = None
+    ) -> Phase | None:
+        """Advance the sequence if the current phase is done.
+
+        Returns the pahse the engine should apply. None means apply nothing
+        new: the run is over, or the gap between cycles is still counting.
+        During a gap the outputs stay as the last phase left them.
+
+        A phase ends on until_input when thta input equals until_value.
+        """
+        if not self._running or self._sequence is None:
+            return None
+        if now is None:
+            now = time.monotonic()
+        if self._phase_started is None:
+            self._phase_started = now
+
+        if self._in_gap:
+            if now - self._phase_started < self._gap_s:
+                return None
+            self._in_gap = False
+            self._index = 0
+            self._phase_started = now
+            return self._sequence.phases[0]
+
+        phase = self._sequence.phases[self._index]
+        if not self._phase_done(phase, now, inputs or {}):
+            return phase
+
+        self._index += 1
+        self._phase_started = now
+        if self._index < len(self._sequence.phases):
+            return self._sequence.phases[self._index]
+
+        self._current_n += 1
+        self._index = 0
+        if self._stop_requested or self._current_n >= self._cycles:
+            self._running = False
+            self._phase_started = None
+            return None
+        if self._gap_s > 0:
+            self._in_gap = True
+            return None
+        return self._sequence.phases[0]
+
+
+    def _phase_done(self, phase: Phase, now: float, inputs: dict[str, int]) -> bool:
+        """True when this phase's end condition is met.
+
+        The input check comes first, so a sensor can finish the phase before
+        the timeout.
+        """
+        if phase.until_input is not None:
+            if inputs.get(phase.until_input) == phase.until_value:
+                return True
+        started = self._phase_started if self._phase_started is not None else now
+        return now - started >= phase.until_s
+
+
+    def request_stop(self) -> bool:
+        """Do not start another cycle after the current one finishes.
+
+        The current cycle runs through its remaining phases. The gap after
+        this cycle is skipped, adn the remaining cycles are not run. Outputs
+        stay as the last phase left them. stop() in funct.py is what forces
+        the terminals off
+
+        Returns True so the caller can see the request was recorded. A second
+        call while the flag is already set does nothing. start() clears the
+        flag, so an old request cannot stop the next run.
+        """
+        self._stop_requested = True
+        return self._stop_requested
+
+
+    def reset_count(self) -> int:
+        """Zero the completed-cycle count.
+
+        current n is how many cycles have finished, not how many run_loop()
+        requested. This sets that count back to 0 and returns 0. It does not
+        change the loaded sequence, the outputs, or the cycle request.
+
+        A reset during a run is rejected. Stop the loop first, then reset.
+        """
+        if self._running:
+            raise RuntimeError("stop the sequence before resetting current n")
+        self._current_n = 0
+        return self._current_n
+
+
+    def state(self, now: float | None = None) -> dict:
+        """Return the current phase, count, and remaining time.
+
+        This does not advance the sequence. now defaults to time.monotonic()
+        and is only used to compute remaining seconds. During the gap between
+        cycles, phase_id is None and in_gap is True. After the run finishes,
+        running is False and current_n is the number of cycles that finished.
+        """
+        if now is None:
+            now = time.monotonic()
+        phase = None
+        remaining = 0.0
+        if self._sequence is not None and self._running and not self._in_gap:
+            if 0 <= self._index < len(self._sequence.phases):
+                phase = self._sequence.phases[self._index]
+                started = self._phase_started if self._phase_started is not None else now
+                remaining = max(0.0, phase.until_s - (now - started))
+        elif self._in_gap:
+                started = self._phase_started if self._phase_started is not None else now
+                remaining = max(0.0, self._gap_s - (now - started))
+        return {
+            "sequence": None if self._sequence is None else self._sequence.name,
+            "running": self._running,
+            "in_gap": self._in_gap,
+            "stop_requested": self._stop_requested,
+            "phase_id": None if phase is None else phase.phase_id,
+            "phase_name": None if phase is None else phase.name,
+            "until_input": None if phase is None else phase.until_input,
+            "remaining_s": round(remaining, 3),
+            "current_n": self._current_n,
+            "cycles": self._cycles,
+        }
+
+
+

@@ -3,6 +3,13 @@
 C creates /dev/shm/wago_io. This module opens that file and overlays
 the same struct. If you change io_shm.h, change this class to match
 and bump WAGO_SHM_VERSION on both sides.
+
+out[0] is 0x7000:01. out[7] is 0x7000:08. On this module that is not
+letter order:
+
+    01=A  02=E  03=B  04=F  05=C  06=G  07=D  08=H
+
+This file does not know those letters. funct.OUTPUTS does.
 """
 
 from __future__ import annotations
@@ -13,7 +20,8 @@ import os
 
 SHM_PATH = "/dev/shm/wago_io"
 MAGIC = 0x5741474F
-VERSION = 1
+VERSION = 2
+DO_COUNT = 8
 
 CMD_NONE = 0
 CMD_RUN = 1
@@ -21,6 +29,8 @@ CMD_STOP = 2
 
 
 class WagoShm(ctypes.Structure):
+    """Same bytes as struct wago_shm in io_shm.h. Field order matters."""
+
     _fields_ = [
         ("magic", ctypes.c_uint32),
         ("version", ctypes.c_uint32),
@@ -28,11 +38,8 @@ class WagoShm(ctypes.Structure):
         ("command", ctypes.c_uint32),
         ("running", ctypes.c_uint32),
         ("error", ctypes.c_uint32),
-        ("out_a", ctypes.c_uint8),
-        ("out_b", ctypes.c_uint8),
-        ("applied_a", ctypes.c_uint8),
-        ("applied_b", ctypes.c_uint8),
-        ("_pad0", ctypes.c_uint8 * 4),
+        ("out", ctypes.c_uint8 * DO_COUNT),
+        ("applied", ctypes.c_uint8 * DO_COUNT),
         ("ai_raw", ctypes.c_uint16 * 8),
         ("di_raw", ctypes.c_uint8 * 8),
         ("heartbeat_py", ctypes.c_uint32),
@@ -40,7 +47,11 @@ class WagoShm(ctypes.Structure):
 
 
 class SharedIO:
-    """Open the I/O engine whiteboard."""
+    """Open the I/O engine whiteboard.
+
+    wago_io has to already be running. A missing file, a bad magic, or
+    a version mismatch raises before a bit is written.
+    """
 
     def __init__(self, path: str = SHM_PATH):
         if not os.path.exists(path):
@@ -62,32 +73,41 @@ class SharedIO:
             )
 
     def close(self) -> None:
-        # Drop the structure view before closing the mmap.
+        """Drop the structure view before closing the mmap."""
         self.data = None
         self._mm.close()
         os.close(self._fd)
 
-    def request(self, a: int, b: int) -> None:
-        self.data.out_a = 1 if a else 0
-        self.data.out_b = 1 if b else 0
+    def request(self, image) -> None:
+        """Write an eight-value image into out[].
+
+        image[0] is subindex 01. A short image leaves the remaining
+        terminals unchanged. engine._apply writes the fields itself.
+        This method is the same write for a caller that has a list.
+        """
+        for index, value in enumerate(image):
+            if index >= DO_COUNT:
+                break
+            self.data.out[index] = 1 if value else 0
 
     def run(self) -> None:
+        """Allow the requested outputs. wago_io applies out[] on CMD_RUN."""
         self.data.command = CMD_RUN
 
     def stop(self) -> None:
+        """Force every terminal off and clear the request image."""
         self.data.command = CMD_STOP
-        self.data.out_a = 0
-        self.data.out_b = 0
+        for index in range(DO_COUNT):
+            self.data.out[index] = 0
 
     def snapshot(self) -> dict:
+        """Read the fields Python is allowed to observe."""
         d = self.data
         return {
             "cycle_seq": d.cycle_seq,
             "command": d.command,
             "running": d.running,
             "error": d.error,
-            "out_a": d.out_a,
-            "out_b": d.out_b,
-            "applied_a": d.applied_a,
-            "applied_b": d.applied_b,
+            "out": [d.out[i] for i in range(DO_COUNT)],
+            "applied": [d.applied[i] for i in range(DO_COUNT)],
         }

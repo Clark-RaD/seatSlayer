@@ -1,144 +1,87 @@
-#!/usr/bin/env python3
-"""Terminal stand-in for the future PyQt GUI.
+"""Operator console. One typed line becomes one call.
 
-Start the C engine first, then:
-
-    python3 cli.py
-
-Commands (same operations the GUI will call):
-
-    start     begin the A/B sequence
-    stop      idle, outputs off
-    reset     zero the Python cycle counter
-    status    print whiteboard + sequence
-    a         jog Channel A (sequence must be stopped)
-    b         jog Channel B
-    off       both outputs off (stays in RUN until stop)
-    help
-    quit
+extend, retract, stop, and run_loop come from funct.py. The engine writes
+the result. This file does not name a terminal and does not build a phase.
 """
 
 from __future__ import annotations
 
-import sys
-import time
-import select
-import threading
-
-from sequence import DropSequence
-from wago_shm import SharedIO, CMD_RUN, CMD_STOP
-
-TICK_S = 0.05
+from engine import Engine
+from funct import extend, retract, run_loop, stop
 
 
-def apply(io: SharedIO, seq: DropSequence) -> None:
-    if seq.active:
-        a, b = seq.outputs()
-        io.run()
-        io.request(a, b)
-    else:
-        # Leave command as last set; stop() already wrote STOP + zeros.
-        pass
+class Cli:
+    """Read lines and call the public functions."""
 
+    def __init__(self, engine: Engine) -> None:
+        self.engine = engine
 
-def print_status(io: SharedIO, seq: DropSequence) -> None:
-    s = io.snapshot()
-    phase = seq.current_phase()
-    print(
-        f"seq_active={int(seq.active)}  phase={phase.name if phase else 'IDLE'}  "
-        f"cycles={seq.cycle_count}  "
-        f"cmd={s['command']} running={s['running']} err={s['error']}  "
-        f"req A/B={s['out_a']}/{s['out_b']}  "
-        f"applied A/B={s['applied_a']}/{s['applied_b']}  "
-        f"io_cycles={s['cycle_seq']}"
-    )
-
-
-def main() -> int:
-    try:
-        io = SharedIO()
-    except (FileNotFoundError, RuntimeError) as exc:
-        print(exc, file=sys.stderr)
-        return 1
-
-    seq = DropSequence()
-    stop_flag = threading.Event()
-
-    def ticker() -> None:
-        last = time.monotonic()
-        while not stop_flag.is_set():
-            now = time.monotonic()
-            dt = now - last
-            last = now
-            seq.tick(dt)
-            if seq.active:
-                apply(io, seq)
-            io.data.heartbeat_py += 1
-            time.sleep(TICK_S)
-
-    thread = threading.Thread(target=ticker, daemon=True)
-    thread.start()
-
-    print("Connected to wago_io. Type 'help'.")
-    print_status(io, seq)
-
-    try:
+    def repl(self) -> None:
+        """Read until quit, EOF, or Ctrl-C."""
+        print("SeatSlayer")
+        print("extend <actuator> [seconds]")
+        print("retract <actuator> [seconds]")
+        print("stop [actuator]")
+        print("run <cycles> <sequence> [gap]")
+        print("stop_loop")
+        print("reset")
+        print("status")
+        print("quit")
         while True:
-            # Non-blocking line read so status can stay live if you want.
-            ready, _, _ = select.select([sys.stdin], [], [], 0.25)
-            if not ready:
-                continue
-            line = sys.stdin.readline()
-            if not line:
-                break
-            cmd = line.strip().lower()
-            if cmd in ("",):
-                continue
-            if cmd in ("quit", "exit", "q"):
-                break
-            if cmd == "help":
-                print(__doc__)
-            elif cmd == "start":
-                seq.start()
-                io.run()
-                apply(io, seq)
-                print("sequence START")
+            try:
+                line = input("seat> ").strip()
+            except (EOFError, KeyboardInterrupt):
+                print()
+                return
+            if line and self.handle(line):
+                return
+
+    def handle(self, line: str) -> bool:
+        """Run one command. Return True if the console should exit."""
+        parts = line.split()
+        cmd, args = parts[0], parts[1:]
+        try:
+            if cmd == "quit":
+                return True
+            if cmd == "extend":
+                self.engine.actuate(extend(*_names(args), duration_s=_seconds(args)))
+            elif cmd == "retract":
+                self.engine.actuate(retract(*_names(args), duration_s=_seconds(args)))
             elif cmd == "stop":
-                seq.stop()
-                io.stop()
-                print("sequence STOP")
+                self.engine.actuate(stop(*args))
+            elif cmd == "run":
+                gap = float(args[2]) if len(args) > 2 else 0.0
+                request = run_loop(int(args[0]), args[1], gap_s=gap)
+                self.engine.start_loop(request)
+            elif cmd == "stop_loop":
+                self.engine.request_stop_loop()
             elif cmd == "reset":
-                seq.reset_counter()
-                print("cycle counter RESET")
+                self.engine.reset_count()
             elif cmd == "status":
-                print_status(io, seq)
-            elif cmd == "a":
-                seq.stop()
-                io.run()
-                io.request(1, 0)
-                print("jog A")
-            elif cmd == "b":
-                seq.stop()
-                io.run()
-                io.request(0, 1)
-                print("jog B")
-            elif cmd == "off":
-                seq.stop()
-                io.request(0, 0)
-                print("outputs requested OFF (still RUN until 'stop')")
+                print(self.engine.state())
             else:
-                print(f"unknown: {cmd}")
-    except KeyboardInterrupt:
-        print()
-    finally:
-        seq.stop()
-        io.stop()
-        stop_flag.set()
-        thread.join(timeout=1.0)
-        io.close()
-        print("CLI stopped, requested STOP.")
-    return 0
+                print("unknown command")
+        except (IndexError, TypeError, ValueError, RuntimeError) as exc:
+            print(f"error: {exc}")
+        return False
 
 
-if __name__ == "__main__":
-    raise SystemExit(main())
+def _names(args: list[str]) -> list[str]:
+    """Drop a trailing number. That number is the duration, not an actuator."""
+    if args and _is_number(args[-1]):
+        return args[:-1]
+    return args
+
+
+def _seconds(args: list[str]) -> float | None:
+    if args and _is_number(args[-1]):
+        return float(args[-1])
+    return None
+
+
+def _is_number(text: str) -> bool:
+    try:
+        float(text)
+    except ValueError:
+        return False
+    return True
