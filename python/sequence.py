@@ -13,7 +13,7 @@ from funct import Actuation, extend, retract, stop
 
 # Phase times for this sequence. Change these here, not in run_loop().
 EXTEND_S = 1.0
-OFF_DELAY_S = 0.5
+OFF_DELAY_S = 1.0
 RETRACT_S = 1.0
 
 
@@ -65,7 +65,7 @@ def drop_test_sequence() -> Sequence:
         Phase("1.a", "extend", extend_call, EXTEND_S),
         Phase("1.b", "off_delay", off_call, OFF_DELAY_S),
         Phase("1.c", "retract", retract_call, RETRACT_S),
-        Phase("1.b", "off_delay", off_call, OFF_DELAY_S),
+        Phase("1.d", "stop", off_call, 0),
     )
     return Sequence("drop_test_sequence", phases)
 
