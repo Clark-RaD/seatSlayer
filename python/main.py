@@ -1,21 +1,37 @@
-"""Desktop entry. Start the engine, then the CLI.
+"""Desktop entry. Start the engine, then the callers that were asked for.
 
-The GUI is the other workstream. This file does not tick, parse commands,
-or name an actuator. cli.py is the caller until that GUI lands.
+The GUI and the CLI share one Engine. This file does not tick, parse
+bench commands, or name an actuator.
 """
 
 from __future__ import annotations
 
+import argparse
+import threading
+
 from cli import Cli
 from engine import Engine
+from gui_funct import Gui
 
 
 def main() -> int:
-    """Open the engine, start its clock, and hand the console to cli.py.
+    """Open the engine, start its clock, and hand off to the CLI, the GUI, or both.
 
-    wago_io has to already be running. quit in the CLI returns here, and
-    shutdown stops the clock and forces every terminal off.
+    wago_io has to already be running. QApplication is created before the
+    window, because Qt requires it. quit in the CLI, or closing the window,
+    returns here, and shutdown stops the clock and forces every terminal off.
     """
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cli", action="store_true")
+    parser.add_argument("--gui", action="store_true")
+    args = parser.parse_args()
+    use_cli = args.cli or not args.gui
+    use_gui = args.gui
+
+    if use_gui:
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance() or QApplication([])
+
     try:
         engine = Engine()
     except FileNotFoundError as exc:
@@ -25,7 +41,13 @@ def main() -> int:
 
     engine.start()
     try:
-        Cli(engine).repl()
+        if use_gui and use_cli:
+            threading.Thread(target=Cli(engine).repl, daemon=True).start()
+            Gui(engine).run()
+        elif use_gui:
+            Gui(engine).run()
+        else:
+            Cli(engine).repl()
     finally:
         engine.shutdown()
     return 0
