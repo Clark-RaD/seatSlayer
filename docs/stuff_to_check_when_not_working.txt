@@ -1,0 +1,33 @@
+Stuff to check when ethercat not working:
+
+> ip -br link
+
+If enp2s0 is showing DOWN use the following to force it up:
+
+> sudo ip link set enp2s0 up
+
+Check the config file to make sure MAC is set.
+> sudo nano /etc/sysconfig/ethercat
+
+rebuild dependencies 
+sudo systemctl daemon-reload
+sudo systemctl restart ethercat
+
+start python virtual environment:
+source venv/bin/activate
+
+gihub personal access key is saved to the desktop
+
+
+#################################################################
+Useful for debuging
+
+> force output 3 on and print a snapshot of the shared _io
+    * python3 -c "
+        from wago_shm import SharedIO
+        io = SharedIO()
+        io.data.out[3] = 1
+        io.data.command = 1
+        print(io.snapshot())
+        "
+
