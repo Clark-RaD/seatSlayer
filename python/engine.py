@@ -138,12 +138,19 @@ class Engine:
         the outputs stay as the last phase left them. None after the last
         cycle sets the mode back to idle and also writes nothing.
 
+        inputs comes from the 750-430 via shared memory when the caller does
+        not pass a dict. A test can pass its own dict and skip the hardware.
+        A phase with until_input ends when that name equals until_value.
+        until_s is the timeout either way.
+
         A manual call with a duration is cleared here when its deadline
         passes. Only the terminals that call named are forced off. Another
         cylinder that was already moving keeps moving.
         """
         if now is None:
             now = time.monotonic()
+        if inputs is None:
+            inputs = self._io.inputs()
         with self._lock:
             if self._mode == "sequence":
                 phase = self._sequencer.tick(now, inputs)

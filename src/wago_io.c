@@ -4,7 +4,8 @@
  * This process creates /dev/shm/wago_io and is the only writer of the
  * coupler. Python writes out[] and command. This file copies out[] to
  * the eight registered terminals once per cycle, then records what it
- * wrote in applied[].
+ * wrote in applied[]. It also copies the eight registered inputs into
+ * di_raw[] so Python can see them.
  *
  * out[0] is 0x7000:01. out[7] is 0x7000:08. On this module that is not
  * letter order: 01=A 02=E 03=B 04=F 05=C 06=G 07=D 08=H. This file does
@@ -143,6 +144,11 @@ int main(void)
         }
 
         ethercat_receive_process();
+
+        /* Inputs first, so Python sees the frame we just received. */
+        uint8_t inputs[DI_COUNT];
+        ethercat_read_inputs(inputs);
+        memcpy(shm->di_raw, inputs, DI_COUNT);
 
         uint8_t bits[DO_COUNT];
         outputs_for_this_cycle(bits);

@@ -9,7 +9,8 @@ letter order:
 
     01=A  02=E  03=B  04=F  05=C  06=G  07=D  08=H
 
-This file does not know those letters. funct.OUTPUTS does.
+di_raw[0] is 0x6010:01. di_raw[7] is 0x6010:08. This file does not know
+the letters. funct.INPUTS does.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ SHM_PATH = "/dev/shm/wago_io"
 MAGIC = 0x5741474F
 VERSION = 2
 DO_COUNT = 8
+DI_COUNT = 8
 
 CMD_NONE = 0
 CMD_RUN = 1
@@ -100,6 +102,16 @@ class SharedIO:
         for index in range(DO_COUNT):
             self.data.out[index] = 0
 
+    def inputs(self) -> dict[str, int]:
+        """Map di_raw to the names in funct.INPUTS.
+
+        Index 0 is 0x6010:01. The names must be in that same order, or a
+        phase will wait on the wrong sensor.
+        """
+        from funct import INPUTS
+        count = min(len(INPUTS), DI_COUNT)
+        return {INPUTS[i]: int(self.data.di_raw[i]) for i in range(count)}
+
     def snapshot(self) -> dict:
         """Read the fields Python is allowed to observe."""
         d = self.data
@@ -110,4 +122,5 @@ class SharedIO:
             "error": d.error,
             "out": [d.out[i] for i in range(DO_COUNT)],
             "applied": [d.applied[i] for i in range(DO_COUNT)],
+            "inputs": self.inputs(),
         }

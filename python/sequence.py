@@ -70,8 +70,40 @@ def drop_test_sequence() -> Sequence:
     return Sequence("drop_test_sequence", phases)
 
 
+def drop_sensor_sequence() -> Sequence:
+    """Extend on the rising edge, retract on the next one, end on the fall.
+
+    1.a extends drop until di1_a is 1.
+    1.b holds the extend off and waits until di1_a is 0.
+    1.c retracts drop until di1_a is 1 again.
+    1.d clears both terminals and waits until di1_a is 0. The sequence ends.
+
+    until_s on every phase is the timeout. A missed edge cannot hold the
+    cylinder. Change the numbers at the top of this function, not in run_loop.
+    """
+    actuator = "drop"
+    extend_s = 10.0
+    wait_s = 30.0
+    retract_s = 10.0
+    extend_call = extend(actuator, duration_s=extend_s)
+    off_call = stop(actuator)
+    retract_call = retract(actuator, duration_s=retract_s)
+    phases = (
+        Phase("1.a", "extend", extend_call,
+              until_s=extend_s, until_input="di1_a", until_value=1),
+        Phase("1.b", "wait_low", off_call,
+              until_s=wait_s, until_input="di1_a", until_value=0),
+        Phase("1.c", "retract", retract_call,
+              until_s=retract_s, until_input="di1_a", until_value=1),
+        Phase("1.d", "wait_low", off_call,
+              until_s=wait_s, until_input="di1_a", until_value=0),
+    )
+    return Sequence("drop_sensor_sequence", phases)
+
+
 SEQUENCES = {
     "drop_test_sequence": drop_test_sequence,
+    "drop_sensor_sequence": drop_sensor_sequence,
 }
 
 
