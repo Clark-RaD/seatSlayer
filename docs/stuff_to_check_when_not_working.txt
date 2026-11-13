@@ -1,0 +1,49 @@
+Stuff to check when ethercat not working:
+
+> ip -br link
+
+If enp2s0 is showing DOWN use the following to force it up:
+
+> sudo ip link set enp2s0 up
+
+Check the config file to make sure MAC is set.
+> sudo nano /etc/sysconfig/ethercat
+
+rebuild dependencies 
+sudo systemctl daemon-reload
+sudo systemctl restart ethercat
+
+start python virtual environment:
+source venv/bin/activate
+
+gihub personal access key is saved to the desktop
+
+
+
+#################################################################
+If you get permissions error:
+
+python3 python/main.py --cli Traceback (most recent call last): File "/home/rad/seatSlayer/python/main.py", 
+line 57, in <module> raise SystemExit(main()) ^^^^^^ File "/home/rad/seatSlayer/python/main.py", line 36, 
+in main engine = Engine() ^^^^^^^^ File "/home/rad/seatSlayer/python/engine.py", line 37, 
+in __init__ self._io = SharedIO() ^^^^^^^^^^ File "/home/rad/seatSlayer/python/wago_shm.py", 
+line 65, in __init__ self._fd = os.open(path, os.O_RDWR) ^^^^^^^^^^^^^^^^^^^^^^^^ PermissionError: [Errno 13] 
+Permission denied: '/dev/shm/wago_io'
+
+Use this to change the permissions:
+* sudo chmod 666 /dev/shm/wago_io
+
+
+
+#################################################################
+Useful for debuging
+
+> force output 3 on and print a snapshot of the shared _io
+    * python3 -c "
+        from wago_shm import SharedIO
+        io = SharedIO()
+        io.data.out[3] = 1
+        io.data.command = 1
+        print(io.snapshot())
+        "
+

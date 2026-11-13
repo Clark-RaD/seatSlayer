@@ -1,0 +1,199 @@
+"""Apply a checked call to shared memory.
+
+funct.py checks actuator names and builds the output image. sequence.py
+builds phases. sequencer.py says which phase is due. This file writes
+out[index] and sets the run command. It also owns the 20 ms clock.
+
+None in an image means leave that terminal as it is. 0 forces it off.
+1 forces it on. wago_io.c clocks the written bits out to the coupler.
+"""
+
+from __future__ import annotations
+
+import threading
+import time
+
+from funct import OUTPUTS, Actuation, LoopRequest, stop
+from sequence import get_sequence
+from sequencer import Sequencer
+from wago_shm import SharedIO
+
+TICK_S = 0.02
+
+
+class Engine:
+    """Own the shared-memory handle, the last image written, and the clock.
+
+    The stored image is what None merges with. A pull extend can stay on
+    while a later drop extend changes only the drop terminals. mode is
+    idle, manual, or sequence. The sequencer is owned here so a loop and
+    a manual command cannot both write.
+
+    start() repeats tick(). Tests and a future GUI timer can call tick()
+    themselves and leave the thread stopped.
+    """
+
+    def __init__(self) -> None:
+        self._io = SharedIO()
+        self._sequencer = Sequencer()
+        self._image = [0 for _ in OUTPUTS]
+        self._mode = "idle"
+        self._hold = None
+        self._hold_started = None
+        self._lock = threading.Lock()
+        self._alive = threading.Event()
+        self._thread = None
+
+    def start(self) -> None:
+        """Start the clock thread. A second call does nothing."""
+        if self._alive.is_set():
+            return
+        self._alive.set()
+        self._thread = threading.Thread(target=self._clock, daemon=True)
+        self._thread.start()
+
+    def shutdown(self) -> None:
+        """Stop the clock, then force every terminal off.
+
+        The thread is joined before the final stop, so tick() cannot write
+        over that image. Mode is cleared first. actuate() rejects a manual
+        call while a sequence is running, and quit must still force the
+        outputs off.
+        """
+        self._alive.clear()
+        thread = self._thread
+        if thread is not None:
+            thread.join(timeout=1.0)
+            self._thread = None
+        self._mode = "idle"
+        self.actuate(stop())
+
+    def _clock(self) -> None:
+        """Call tick() until shutdown clears the flag."""
+        while self._alive.is_set():
+            self.tick()
+            time.sleep(TICK_S)
+
+    def _apply(self, call: Actuation) -> None:
+        """Merge one checked call into the stored image and write it.
+
+        A 0 or 1 replaces that terminal. None leaves the stored value.
+        The command is run if any terminal is on, and stop if all are off.
+        wago_io forces the outputs off unless the command is run.
+        """
+        for index, value in enumerate(call.bits):
+            if value is None:
+                continue
+            self._image[index] = 1 if value else 0
+        data = self._io.data
+        for index, value in enumerate(self._image):
+            data.out[index] = value
+        if any(self._image):
+            self._io.run()
+        else:
+            self._io.stop()
+
+    def actuate(self, call: Actuation) -> Actuation:
+        """Write one checked call. Do not check actuator names here.
+
+        The caller builds the call with funct.extend(), funct.retract(),
+        or funct.stop(). This method merges that image and writes it. A
+        call during a sequence is rejected, so a jog cannot overwrite a
+        running test. A timed call stores its deadline. tick() clears only
+        the terminals that call named.
+        """
+        if not isinstance(call, Actuation):
+            raise TypeError("actuate expects an Actuation from funct.py")
+        with self._lock:
+            if self._mode == "sequence":
+                raise RuntimeError("stop the sequence before a manual command")
+            self._mode = "manual"
+            self._hold = call
+            self._hold_started = time.monotonic()
+            self._apply(call)
+            return call
+
+    def start_loop(self, request: LoopRequest) -> None:
+        """Start a LoopRequest. Do not build the sequence here.
+
+        funct.run_loop() already checked the count, the gap, and the name.
+        get_sequence() builds the phases. The sequencer stores them and
+        returns phase 1.a. This method applies that phase and sets the mode
+        to sequence. tick() advances it. A start while a loop is already
+        running is rejected by the sequencer.
+        """
+        sequence = get_sequence(request.sequence)
+        with self._lock:
+            self._sequencer.load(sequence, request.cycles, request.gap_s)
+            phase = self._sequencer.start()
+            self._mode = "sequence"
+            self._hold = None
+            self._apply(phase.call)
+
+    def tick(self, now: float | None = None, inputs: dict[str, int] | None = None) -> None:
+        """Call the sequencer clock, then write whatever phase it returned.
+
+        This is the caller of sequencer.tick(), not a second phase index.
+        A returned phase is applied. None during the gap writes nothing, so
+        the outputs stay as the last phase left them. None after the last
+        cycle sets the mode back to idle and also writes nothing.
+
+        inputs comes from the 750-430 via shared memory when the caller does
+        not pass a dict. A test can pass its own dict and skip the hardware.
+        A phase with until_input ends when that name equals until_value.
+        until_s is the timeout either way.
+
+        A manual call with a duration is cleared here when its deadline
+        passes. Only the terminals that call named are forced off. Another
+        cylinder that was already moving keeps moving.
+        """
+        if now is None:
+            now = time.monotonic()
+        if inputs is None:
+            inputs = self._io.inputs()
+        with self._lock:
+            if self._mode == "sequence":
+                phase = self._sequencer.tick(now, inputs)
+                if phase is not None:
+                    self._apply(phase.call)
+                elif not self._sequencer.state(now)["running"]:
+                    self._mode = "idle"
+                return
+            hold = self._hold
+            if self._mode != "manual" or hold is None or hold.duration_s is None:
+                return
+            if self._hold_started is None or now - self._hold_started < hold.duration_s:
+                return
+            cleared = tuple(0 if value is not None else None for value in hold.bits)
+            self._apply(Actuation("stop", hold.actuators, None, cleared))
+            self._hold = None
+            self._hold_started = None
+            self._mode = "idle"
+
+    def request_stop_loop(self) -> bool:
+        """Do not start another cycle after the current one finishes.
+
+        The sequencer lets the current cycle complete, skips the gap, and
+        does not start the remaining cycles. Outputs stay as the last phase
+        left them. actuate(stop()) is what forces the terminals off.
+        """
+        with self._lock:
+            return self._sequencer.request_stop()
+
+    def reset_count(self) -> int:
+        """Zero the sequencer's completed-cycle count.
+
+        Rejected while a sequence is running. Does not change the outputs
+        or the cycle count requested by the last run_loop().
+        """
+        with self._lock:
+            return self._sequencer.reset_count()
+
+    def state(self) -> dict:
+        """Return the mode, the stored image, and the sequencer readout."""
+        with self._lock:
+            return {
+                "mode": self._mode,
+                "image": list(self._image),
+                "sequence": self._sequencer.state(time.monotonic()),
+            }

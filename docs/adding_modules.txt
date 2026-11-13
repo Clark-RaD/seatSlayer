@@ -1,0 +1,79 @@
+Adding the Wago 750-430 input module:
+    > sudo ethercat cstruct -p 0
+    > src/ethercat_setup.c should match the output of that command.
+
+    > include/ethercat_setup.h
+        * #define DI_COUNT 8
+        * void ethercat_read_inputs(uint8_t *bits);
+
+    > src/ethercat_setup.c
+        * static unsigned int di_offset[DI_COUNT];
+        * static unsigned int di_bit[DI_COUNT];
+        * added to static const ec_pdo_entry_info_t slave_0_pdo_entries[]
+            *  {0x6010, 0x01, 1},
+               {0x6010, 0x02, 1},
+               {0x6010, 0x03, 1},
+               {0x6010, 0x04, 1},
+               {0x6010, 0x05, 1},
+               {0x6010, 0x06, 1},
+               {0x6010, 0x07, 1},
+               {0x6010, 0x08, 1},
+
+               {0x0000, 0x00, 8},
+
+        * added to static const ec_pdo_entry_info_t slave_0_pdos[]
+            * {0x1a01, 8, slave_0_pdo_entries + 22},
+              {0x1b01, 1, slave_0_pdo_entries + 30},
+
+        * static const ec_pdo_entry_reg_t di_regs[] = {
+            {SLAVE_ALIAS, SLAVE_POSITION, VENDOR_ID, PRODUCT_CODE, 0x6010, 0x01, &di_offset[0], &di_bit[0]},
+            {SLAVE_ALIAS, SLAVE_POSITION, VENDOR_ID, PRODUCT_CODE, 0x6010, 0x02, &di_offset[1], &di_bit[1]},
+            {SLAVE_ALIAS, SLAVE_POSITION, VENDOR_ID, PRODUCT_CODE, 0x6010, 0x03, &di_offset[2], &di_bit[2]},
+            {SLAVE_ALIAS, SLAVE_POSITION, VENDOR_ID, PRODUCT_CODE, 0x6010, 0x04, &di_offset[3], &di_bit[3]},
+            {SLAVE_ALIAS, SLAVE_POSITION, VENDOR_ID, PRODUCT_CODE, 0x6010, 0x05, &di_offset[4], &di_bit[4]},
+            {SLAVE_ALIAS, SLAVE_POSITION, VENDOR_ID, PRODUCT_CODE, 0x6010, 0x06, &di_offset[5], &di_bit[5]},
+            {SLAVE_ALIAS, SLAVE_POSITION, VENDOR_ID, PRODUCT_CODE, 0x6010, 0x07, &di_offset[6], &di_bit[6]},
+            {SLAVE_ALIAS, SLAVE_POSITION, VENDOR_ID, PRODUCT_CODE, 0x6010, 0x08, &di_offset[7], &di_bit[7]},
+            {}
+          };
+        
+        * void ethercat_read_inputs(uint8_t *bits)
+            {
+                /*
+                * Read 0x6010:01 through 0x6010:08 into bits[0] through bits[7].
+                * bits[i] is 0 or 1. The caller decides what the names mean.
+                * This function does not know sensor names.
+                */
+                for (int i = 0; i < DI_COUNT; i++) {
+                    bits[i] = EC_READ_BIT(domain_pd + di_offset[i], di_bit[i]) ? 1 : 0;
+                }
+            }
+
+    > src/wago_io.c
+        * added to int main(void)
+            *  /* Inputs first, so Python sees the frame we just received. */
+               uint8_t inputs[DI_COUNT];
+               ethercat_read_inputs(inputs);
+               memcpy(shm->di_raw, inputs, DI_COUNT);
+
+    > python/wago_shm.py
+        * DI_COUNT = 8
+
+        * def inputs(self) -> dict[str, int]:
+            """Map di_raw to the names in funct.INPUTS.
+
+            Index 0 is 0x6010:01. The names must be in that same order, or a
+            phase will wait on the wrong sensor.
+            """
+            from funct import INPUTS
+            count = min(len(INPUTS), DI_COUNT)
+            return {INPUTS[i]: int(self.data.di_raw[i]) for i in range(count)}
+
+        * added to def snapshot(self) -> dict:
+            * "inputs":self.inputs(),
+
+    > python/engine.py
+        * added to def tick(self, now: float | None = None, inputs: dict[str, int] | None = None) -> None:
+            * if inputs is None: inputs = self._io.inputs()
+
+    

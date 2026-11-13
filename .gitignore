@@ -1,0 +1,15 @@
+# Compiled C
+*.o
+wago_io
+
+# Python
+.venv/
+venv/
+venv5/
+__pycache__/
+*.pyc
+*.pyo
+
+# Editor / OS
+*.swp
+.DS_Store
