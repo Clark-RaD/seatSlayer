@@ -113,6 +113,16 @@ class Engine:
             self._apply(call)
             return call
 
+    def inputs(self) -> dict:
+        """Return the current input values from shared memory.
+
+        Keys are the names in funct.INPUTS (di1_a, di1_b, ...).
+        Values are 0 or 1. The CLI uses this for the inputs command.
+        A sequence does not call this method; tick() reads the same
+        data and hands it to the sequencer.
+        """
+        return self._io.inputs()
+
     def start_loop(self, request: LoopRequest) -> None:
         """Start a LoopRequest. Do not build the sequence here.
 

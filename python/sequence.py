@@ -101,9 +101,26 @@ def drop_sensor_sequence() -> Sequence:
     return Sequence("drop_sensor_sequence", phases)
 
 
+def drop_actuator_homing() -> Sequence:
+    """Retract the drop actuator until the drop actuator home
+    switch = 1
+    """
+    actuator = "drop"
+    retract_call = retract(actuator)
+    phases = (
+        Phase("1.a", "retract_to_home", retract_call,
+        until_s=50.0,
+        until_input="drop_actuator_home_switch",
+        until_value=1),
+        Phase("1.b", "clear", stop(actuator), until_s=0.1),
+    )
+    return Sequence("drop_actuator_homing", phases)
+
+
 SEQUENCES = {
     "drop_test_sequence": drop_test_sequence,
     "drop_sensor_sequence": drop_sensor_sequence,
+    "drop_actuator_homing": drop_actuator_homing,
 }
 
 
