@@ -27,8 +27,11 @@ class Phase:
     
     until_input ends the phase when that input equals until_value.
     The input names are funct.INPUTS, such as "di1_a". until_s is then the
-    timeout, so a missed sensor cannot hold the actuator on. A phase uses
-    one condition: time now, an input later. The sequencer is what waits.
+    timeout, so a missed sensor cannot hold the actuator on.
+
+    until_distance ends the phase when the calibrated 750-631 encoder
+    reaches target position (or relative travel when distance_mode is
+    "rel"). until_s still acts as the hard safety timeout.
     """
 
     phase_id: str
@@ -37,6 +40,8 @@ class Phase:
     until_s: float
     until_input: str | None = None
     until_value: int = 1
+    until_distance: float | None = None
+    distance_mode: str = "abs"
 
 
 @dataclass(frozen=True)
@@ -101,9 +106,36 @@ def drop_sensor_sequence() -> Sequence:
     return Sequence("drop_sensor_sequence", phases)
 
 
+def drop_distance_sequence() -> Sequence:
+    """Extend to target calibrated distance, pause, and retract to zero.
+
+    Uses the 750-631 incremental encoder calibrated via funct.py.
+    until_s acts as a safety timeout if the actuator stalls.
+    """
+    actuator = "drop"
+    target_distance = 50.0
+    home_distance = 0.0
+    timeout_s = 15.0
+
+    extend_call = extend(actuator, duration_s=timeout_s)
+    off_call = stop(actuator)
+    retract_call = retract(actuator, duration_s=timeout_s)
+
+    phases = (
+        Phase("1.a", "extend_to_target", extend_call,
+              until_s=timeout_s, until_distance=target_distance, distance_mode="abs"),
+        Phase("1.b", "off_delay", off_call, until_s=OFF_DELAY_S),
+        Phase("1.c", "retract_to_home", retract_call,
+              until_s=timeout_s, until_distance=home_distance, distance_mode="abs"),
+        Phase("1.d", "stop", off_call, until_s=0),
+    )
+    return Sequence("drop_distance_sequence", phases)
+
+
 SEQUENCES = {
     "drop_test_sequence": drop_test_sequence,
     "drop_sensor_sequence": drop_sensor_sequence,
+    "drop_distance_sequence": drop_distance_sequence,
 }
 
 
