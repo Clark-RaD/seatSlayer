@@ -47,3 +47,9 @@ Useful for debuging
         print(io.snapshot())
         "
 
+#################################################################
+
+When you get permission error after trying to run ./wago_io
+
+ls -la /dev/shm/wago_io
+sudo rm -f /dev/shm/wago_io
