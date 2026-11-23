@@ -1,5 +1,5 @@
 /*
- * EtherCAT setup for the WAGO 750-354 plus the 750-430, 750-530, and 750-631.
+ * EtherCAT setup for the WAGO 750-354 plus the 750-430.
  *
  * This file owns the master, the PDO description, and the offsets.
  * wago_io.c calls it once per millisecond. Python never includes it
@@ -10,7 +10,6 @@
  *
  * domain_regs is the list of output terminals this program can write.
  * di_regs is the list of input terminals this program can read.
- * enc_regs is the list of 750-631 encoder control/status/counter entries.
  * An entry that is in the PDO tables but missing from these lists has
  * no address, so the program cannot see it.
  *
@@ -39,16 +38,6 @@ static unsigned int do_offset[DO_COUNT];
 static unsigned int do_bit[DO_COUNT];
 static unsigned int di_offset[DI_COUNT];
 static unsigned int di_bit[DI_COUNT];
-
-/* 750-631 Channel 1 byte offsets (0x7020:01/02 RxPDO, 0x6020:01/02 TxPDO). */
-static unsigned int enc_ctrl_offset;
-static unsigned int enc_ctrl_bit;
-static unsigned int enc_set_val_offset;
-static unsigned int enc_set_val_bit;
-static unsigned int enc_status_offset;
-static unsigned int enc_status_bit;
-static unsigned int enc_count_offset;
-static unsigned int enc_count_bit;
 
 /*
  * One row per PDO entry the coupler published.
@@ -104,8 +93,8 @@ static const ec_pdo_entry_info_t slave_0_pdo_entries[] = {
 /*
  * PDOs group the entries above. The third field is the entry count.
  * The fourth field points into slave_0_pdo_entries.
- * 0x1600 starts at entry 12, which is 0x7000:01, and takes the next 8.
- * 0x1a01 starts at entry 34, which is 0x6010:01, and takes the next 8.
+ * 0x1600 starts at entry 6, which is 0x7000:01, and takes the next 8.
+ * 0x1a01 starts at entry 22, which is 0x6010:01, and takes the next 8.
  */
 static const ec_pdo_info_t slave_0_pdos[] = {
     {0x16ff, 6, slave_0_pdo_entries + 0}, /* Device Control PDO */
@@ -119,8 +108,8 @@ static const ec_pdo_info_t slave_0_pdos[] = {
 };
 
 /*
- * Sync managers. SM2 is the output direction and carries the four
- * output PDOs. SM3 is the input direction and carries the four
+ * Sync managers. SM2 is the output direction and carries the three
+ * output PDOs. SM3 is the input direction and carries the three
  * input PDOs. The watchdog is enabled on SM2, so the coupler drops
  * the outputs if this process stops cycling.
  */
@@ -166,24 +155,11 @@ static const ec_pdo_entry_reg_t di_regs[] = {
     {}
 };
 
-/*
- * 750-631 Incremental Encoder Channel 1 entries.
- * 0x7020:01/02 are RxPDO (Control & Preset Value).
- * 0x6020:01/02 are TxPDO (Status & Counter Value).
- */
-static const ec_pdo_entry_reg_t enc_regs[] = {
-    {SLAVE_ALIAS, SLAVE_POSITION, VENDOR_ID, PRODUCT_CODE, 0x7020, 0x01, &enc_ctrl_offset, &enc_ctrl_bit},
-    {SLAVE_ALIAS, SLAVE_POSITION, VENDOR_ID, PRODUCT_CODE, 0x7020, 0x02, &enc_set_val_offset, &enc_set_val_bit},
-    {SLAVE_ALIAS, SLAVE_POSITION, VENDOR_ID, PRODUCT_CODE, 0x6020, 0x01, &enc_status_offset, &enc_status_bit},
-    {SLAVE_ALIAS, SLAVE_POSITION, VENDOR_ID, PRODUCT_CODE, 0x6020, 0x02, &enc_count_offset, &enc_count_bit},
-    {}
-};
-
 int ethercat_init(void)
 {
     /*
-     * Request the master, describe the coupler, register the outputs,
-     * inputs, and encoder, and activate. Any failure returns -1.
+     * Request the master, describe the coupler, register the outputs
+     * and the inputs, and activate. Any failure returns -1. wago_io exits.
      * Offsets are not valid until the registration calls return.
      */
     printf("Requesting EtherCAT master...\n");
@@ -222,11 +198,6 @@ int ethercat_init(void)
         return -1;
     }
 
-    if (ecrt_domain_reg_pdo_entry_list(domain, enc_regs)) {
-        fprintf(stderr, "ERROR: Failed to register 750-631 encoder PDO entries\n");
-        return -1;
-    }
-
     printf("Activating master...\n");
     if (ecrt_master_activate(master)) {
         fprintf(stderr, "ERROR: Failed to activate master\n");
@@ -248,10 +219,6 @@ int ethercat_init(void)
         printf("  in[%d]   0x6010:%02d  offset=%u bit=%u\n",
                i, i + 1, di_offset[i], di_bit[i]);
     }
-    printf("  enc     ctrl=0x7020:01(off=%u) set=0x7020:02(off=%u) "
-           "stat=0x6020:01(off=%u) cnt=0x6020:02(off=%u)\n",
-           enc_ctrl_offset, enc_set_val_offset,
-           enc_status_offset, enc_count_offset);
     return 0;
 }
 
@@ -315,18 +282,4 @@ void ethercat_read_inputs(uint8_t *bits)
     for (int i = 0; i < DI_COUNT; i++) {
         bits[i] = EC_READ_BIT(domain_pd + di_offset[i], di_bit[i]) ? 1 : 0;
     }
-}
-
-void ethercat_read_encoder(uint8_t *status, uint16_t *count)
-{
-    /* Read 750-631 Channel 1 status byte (0x6020:01) and 16-bit counter (0x6020:02). */
-    *status = EC_READ_U8(domain_pd + enc_status_offset);
-    *count  = EC_READ_U16(domain_pd + enc_count_offset);
-}
-
-void ethercat_write_encoder(uint8_t ctrl, uint16_t set_val)
-{
-    /* Write 750-631 Channel 1 control byte (0x7020:01) and preset word (0x7020:02). */
-    EC_WRITE_U8(domain_pd + enc_ctrl_offset, ctrl);
-    EC_WRITE_U16(domain_pd + enc_set_val_offset, set_val);
 }

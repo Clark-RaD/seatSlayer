@@ -5,7 +5,7 @@
  * coupler. Python writes out[] and command. This file copies out[] to
  * the eight registered terminals once per cycle, then records what it
  * wrote in applied[]. It also copies the eight registered inputs into
- * di_raw[] and the 750-631 status/counter into enc_status/enc_raw_count.
+ * di_raw[] so Python can see them.
  *
  * out[0] is 0x7000:01. out[7] is 0x7000:08. On this module that is not
  * letter order: 01=A 02=E 03=B 04=F 05=C 06=G 07=D 08=H. This file does
@@ -157,17 +157,9 @@ int main(void)
         ethercat_read_inputs(inputs);
         memcpy(shm->di_raw, inputs, DI_COUNT);
 
-        /* 750-631 encoder status and 16-bit counter. */
-        uint8_t enc_status = 0;
-        uint16_t enc_count = 0;
-        ethercat_read_encoder(&enc_status, &enc_count);
-        shm->enc_status = enc_status;
-        shm->enc_raw_count = enc_count;
-
         uint8_t bits[DO_COUNT];
         outputs_for_this_cycle(bits);
         ethercat_write_outputs(bits);
-        ethercat_write_encoder(shm->enc_ctrl, shm->enc_set_val);
         memcpy(shm->applied, bits, DO_COUNT);
         shm->cycle_seq++;
         shm->error = 0;
@@ -190,11 +182,9 @@ int main(void)
     ethercat_receive_process();
     uint8_t off[DO_COUNT] = {0};
     ethercat_write_outputs(off);
-    ethercat_write_encoder(0, 0);
     if (shm) {
         memset(shm->out, 0, DO_COUNT);
         memset(shm->applied, 0, DO_COUNT);
-        shm->enc_ctrl = 0;
         shm->running = 0;
         shm->command = CMD_STOP;
     }
