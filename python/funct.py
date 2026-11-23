@@ -1,4 +1,4 @@
-"""Public actuation checks.
+"""Public actuation checks and encoder calibration helpers.
 
 cli.py and gui_funct.py call these functions. sequence.py stores the
 resulting call on a phase. engine.py is the only module that writes
@@ -13,6 +13,8 @@ OUTPUTS is the output image, in terminal order. do1_a is index 0.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import json
+from pathlib import Path
 
 # First 8-output module. The letter matches the terminal marking, A through H.
 # A second module is do2_a through do2_h, append after these.
@@ -33,6 +35,88 @@ ACTUATORS = {
     "pull": {"extend": "do1_c", "retract": "do1_d", "max_hold_s": 30.0},
 }
 
+CAL_PATH = Path(__file__).with_name("encoder_cal.json")
+
+
+@dataclass(frozen=True)
+class EncoderCalibration:
+    """Empirical conversion between 750-631 quadrature ticks and distance."""
+
+    unit: str = "mm"
+    ticks_per_unit: float = 1.0
+    calibrated: bool = False
+
+
+def load_encoder_cal(path: Path = CAL_PATH) -> EncoderCalibration:
+    """Load saved encoder calibration, or return an uncalibrated default."""
+    if not path.exists():
+        return EncoderCalibration()
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    ticks_per_unit = float(raw.get("ticks_per_unit", 1.0))
+    if ticks_per_unit == 0:
+        ticks_per_unit = 1.0
+    return EncoderCalibration(
+        unit=str(raw.get("unit", "mm")),
+        ticks_per_unit=ticks_per_unit,
+        calibrated=bool(raw.get("calibrated", False)),
+    )
+
+
+def save_encoder_cal(
+    ticks_per_unit: float,
+    unit: str = "mm",
+    path: Path = CAL_PATH,
+) -> EncoderCalibration:
+    """Persist empirical ticks-per-unit conversion factor to disk."""
+    if ticks_per_unit == 0:
+        raise ValueError("ticks_per_unit cannot be zero")
+    if not unit or not unit.strip():
+        raise ValueError("unit must be a non-empty string")
+    cal = EncoderCalibration(
+        unit=unit.strip(),
+        ticks_per_unit=float(ticks_per_unit),
+        calibrated=True,
+    )
+    payload = {
+        "unit": cal.unit,
+        "ticks_per_unit": cal.ticks_per_unit,
+        "calibrated": cal.calibrated,
+    }
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    return cal
+
+
+def calibrate_from_points(
+    start_ticks: int,
+    end_ticks: int,
+    known_distance: float,
+    unit: str = "mm",
+    path: Path = CAL_PATH,
+) -> EncoderCalibration:
+    """Compute ticks_per_unit from two measured points and save it.
+
+    Sign is preserved so negative travel yields a negative scale if the
+    encoder direction is inverted relative to actuator extension.
+    """
+    if known_distance == 0:
+        raise ValueError("known_distance cannot be zero")
+    delta_ticks = end_ticks - start_ticks
+    if delta_ticks == 0:
+        raise ValueError("no encoder movement detected between start and end")
+    ticks_per_unit = delta_ticks / known_distance
+    return save_encoder_cal(ticks_per_unit=ticks_per_unit, unit=unit, path=path)
+
+
+def ticks_to_distance(ticks: int, cal: EncoderCalibration | None = None) -> float:
+    """Convert unwrapped 750-631 ticks into calibrated distance units."""
+    active = cal or load_encoder_cal()
+    return ticks / active.ticks_per_unit
+
+
+def distance_to_ticks(distance: float, cal: EncoderCalibration | None = None) -> int:
+    """Convert calibrated distance units into unwrapped 750-631 ticks."""
+    active = cal or load_encoder_cal()
+    return round(distance * active.ticks_per_unit)
 
 
 @dataclass(frozen=True)
@@ -64,7 +148,12 @@ class LoopRequest:
     gap_s: float
 
 
-SEQUENCES = ("drop_test_sequence", "drop_sensor_sequence",)
+SEQUENCES = (
+    "drop_test_sequence",
+    "drop_sensor_sequence",
+    "drop_distance_sequence",
+)
+
 
 def run_loop(cycles: int, sequence: str, gap_s: float = 0.0) -> LoopRequest:
     """Ask the sequencer to run a predefined sequence.
@@ -189,7 +278,3 @@ def _names(actuators: tuple[str, ...]) -> tuple[str, ...]:
     """Accept separate strings or one list, and reject duplicates."""
     if len(actuators) == 1 and not isinstance(actuators[0], str):
         actuators = tuple(actuators[0])
-    names = tuple(actuators)
-    if len(set(names)) != len(names):
-        raise ValueError(f"duplicate actuator in {names}")
-    return names
