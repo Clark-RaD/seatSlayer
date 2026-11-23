@@ -31,7 +31,11 @@ class Phase:
 
     until_distance ends the phase when the calibrated 750-631 encoder
     reaches target position (or relative travel when distance_mode is
-    "rel"). until_s still acts as the hard safety timeout.
+    "rel").
+
+    until_ticks ends the phase when raw unwrapped 750-631 ticks reach
+    target (or relative delta when distance_mode is "rel"), independent of
+    calibration. until_s still acts as the hard safety timeout.
     """
 
     phase_id: str
@@ -41,6 +45,7 @@ class Phase:
     until_input: str | None = None
     until_value: int = 1
     until_distance: float | None = None
+    until_ticks: int | None = None
     distance_mode: str = "abs"
 
 

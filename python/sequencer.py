@@ -2,8 +2,8 @@
 
 The sequencer does not decide which actuators move. sequence.py did that.
 It does not write shared memory. engine.py applies the current phase.
-A phase ends on its own condition: time now, an input or calibrated
-encoder distance later.
+A phase ends on its own condition: time now, an input, raw ticks, or
+calibrated encoder distance later.
 """
 
 
@@ -96,8 +96,8 @@ class Sequencer:
         new: the run is over, or the gap between cycles is still counting.
         During a gap the outputs stay as the last phase left them.
 
-        A phase ends on until_input when that input equals until_value,
-        or on until_distance when calibrated encoder position reaches target.
+        A phase ends on until_input, until_ticks, or until_distance before
+        falling back to the until_s timeout.
         """
         if not self._running or self._sequence is None:
             return None
@@ -149,22 +149,32 @@ class Sequencer:
     ) -> bool:
         """True when this phase's end condition is met.
 
-        Input and encoder distance checks come first so sensors finish
-        the phase before the safety timeout.
+        Input, raw tick, and calibrated distance checks come first so sensors
+        finish the phase before the safety timeout.
         """
         if phase.until_input is not None:
             if inputs.get(phase.until_input) == phase.until_value:
                 return True
 
+        if phase.until_ticks is not None and encoder_ticks is not None:
+            start_ticks = self._phase_start_ticks if self._phase_start_ticks is not None else encoder_ticks
+            if phase.distance_mode == "rel":
+                if abs(encoder_ticks - start_ticks) >= abs(phase.until_ticks):
+                    return True
+            else:
+                if phase.until_ticks >= start_ticks and encoder_ticks >= phase.until_ticks:
+                    return True
+                if phase.until_ticks < start_ticks and encoder_ticks <= phase.until_ticks:
+                    return True
+
         if phase.until_distance is not None and encoder_ticks is not None:
             cal = load_encoder_cal()
+            start_ticks = self._phase_start_ticks if self._phase_start_ticks is not None else encoder_ticks
             if phase.distance_mode == "rel":
-                start_ticks = self._phase_start_ticks if self._phase_start_ticks is not None else encoder_ticks
                 traveled = abs(ticks_to_distance(encoder_ticks - start_ticks, cal))
                 if traveled >= abs(phase.until_distance):
                     return True
             else:
-                start_ticks = self._phase_start_ticks if self._phase_start_ticks is not None else encoder_ticks
                 start_dist = ticks_to_distance(start_ticks, cal)
                 curr_dist = ticks_to_distance(encoder_ticks, cal)
                 if phase.until_distance >= start_dist and curr_dist >= phase.until_distance:
@@ -235,6 +245,7 @@ class Sequencer:
             "phase_id": None if phase is None else phase.phase_id,
             "phase_name": None if phase is None else phase.name,
             "until_input": None if phase is None else phase.until_input,
+            "until_ticks": None if phase is None else phase.until_ticks,
             "until_distance": None if phase is None else phase.until_distance,
             "remaining_s": round(remaining, 3),
             "current_n": self._current_n,

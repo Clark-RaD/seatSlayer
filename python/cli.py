@@ -35,7 +35,7 @@ class Cli:
         print("stop_loop")
         print("reset")
         print("status")
-        print("enc status | enc zero | enc watch [seconds] | enc cal <distance> [unit]")
+        print("enc status | enc zero | enc watch [seconds] | enc move <actuator> <target_ticks> [timeout_s] | enc cal <distance> [unit]")
         print("quit")
         while True:
             try:
@@ -78,7 +78,7 @@ class Cli:
         return False
 
     def _handle_enc(self, args: list[str]) -> None:
-        """Handle 750-631 encoder diagnostics and two-point calibration."""
+        """Handle 750-631 encoder diagnostics, raw tick moves, and calibration."""
         if not args or args[0] == "status":
             self._print_enc_status()
             return
@@ -105,6 +105,14 @@ class Cli:
                     time.sleep(0.25)
             except KeyboardInterrupt:
                 print()
+
+        elif sub == "move":
+            if len(args) < 3:
+                raise ValueError("usage: enc move <actuator> <target_ticks> [timeout_s]")
+            actuator = args[1]
+            target_ticks = int(args[2])
+            timeout_s = float(args[3]) if len(args) > 3 else 15.0
+            self._move_to_ticks(actuator, target_ticks, timeout_s)
 
         elif sub == "cal":
             if len(args) < 2:
@@ -135,7 +143,58 @@ class Cli:
                 f"(delta={end_ticks - start_ticks} ticks over {known_distance} {cal.unit})"
             )
         else:
-            raise ValueError("usage: enc status | enc zero | enc watch [s] | enc cal <dist> [unit]")
+            raise ValueError(
+                "usage: enc status | enc zero | enc watch [s] | "
+                "enc move <actuator> <target_ticks> [timeout_s] | enc cal <dist> [unit]"
+            )
+
+    def _move_to_ticks(self, actuator: str, target_ticks: int, timeout_s: float) -> None:
+        """Jog actuator toward target_ticks and stop immediately upon arrival."""
+        shm = self._get_shm()
+        start_ticks = shm.encoder_ticks()
+        delta = target_ticks - start_ticks
+        if delta == 0:
+            print(f"already at {target_ticks} ticks")
+            return
+
+        cal = load_encoder_cal()
+        sign = -1 if (cal.calibrated and cal.ticks_per_unit < 0) else 1
+        effective_delta = delta * sign
+
+        if effective_delta > 0:
+            call = extend(actuator, duration_s=timeout_s)
+            direction = "extending"
+        else:
+            call = retract(actuator, duration_s=timeout_s)
+            direction = "retracting"
+
+        print(f"{direction} {actuator}: start={start_ticks} -> target={target_ticks} (timeout={timeout_s:.1f}s)...")
+        self.engine.actuate(call)
+        deadline = time.monotonic() + timeout_s
+        last_print = 0.0
+        reached = False
+
+        try:
+            while time.monotonic() < deadline:
+                curr = shm.encoder_ticks()
+                now = time.monotonic()
+                if now - last_print >= 0.25:
+                    print(f"  ticks={curr:8d} (remaining={target_ticks - curr:+d})")
+                    last_print = now
+
+                if delta > 0 and curr >= target_ticks:
+                    reached = True
+                    break
+                if delta < 0 and curr <= target_ticks:
+                    reached = True
+                    break
+                time.sleep(0.005)
+        finally:
+            self.engine.actuate(stop(actuator))
+
+        final_ticks = shm.encoder_ticks()
+        status_msg = "reached target" if reached else "TIMED OUT"
+        print(f"{status_msg}: final_ticks={final_ticks} (moved {final_ticks - start_ticks:+d} ticks)")
 
     def _print_enc_status(self) -> None:
         shm = self._get_shm()
@@ -151,6 +210,8 @@ class Cli:
 
     def _get_shm(self):
         shm = getattr(self.engine, "_shm", None) or getattr(self.engine, "shm", None)
+        if shm is None:
+            shm = getattr(self.engine, "_io", None)
         if shm is None:
             raise RuntimeError("shared memory handle not exposed on Engine")
         return shm
