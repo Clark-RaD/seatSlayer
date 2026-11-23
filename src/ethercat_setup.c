@@ -45,42 +45,49 @@ static unsigned int di_bit[DI_COUNT];
  * 0x0000 rows are padding the coupler inserted. Do not delete them.
  */
 static const ec_pdo_entry_info_t slave_0_pdo_entries[] = {
-    {0xf200, 0x01, 1},
-    {0xf200, 0x02, 1},
-    {0xf200, 0x03, 1},
-    {0xf200, 0x04, 1},
-    {0x0000, 0x00, 12},
-    {0xf200, 0x05, 16},
-
-    {0x7000, 0x01, 1},
-    {0x7000, 0x02, 1},
-    {0x7000, 0x03, 1},
-    {0x7000, 0x04, 1},
-    {0x7000, 0x05, 1},
-    {0x7000, 0x06, 1},
-    {0x7000, 0x07, 1},
-    {0x7000, 0x08, 1},
-
-    {0x0000, 0x00, 8},
-
-    {0xf100, 0x01, 1},
-    {0xf100, 0x02, 1},
-    {0xf100, 0x03, 1},
-    {0xf100, 0x04, 1},
-    {0x0000, 0x00, 11},
-    {0x10f3, 0x04, 1},
-    {0xf100, 0x05, 16},
-
-    {0x6010, 0x01, 1},
-    {0x6010, 0x02, 1},
-    {0x6010, 0x03, 1},
-    {0x6010, 0x04, 1},
-    {0x6010, 0x05, 1},
-    {0x6010, 0x06, 1},
-    {0x6010, 0x07, 1},
-    {0x6010, 0x08, 1},
-
-    {0x0000, 0x00, 8},
+    {0xf200, 0x01, 1}, /* K-Bus Cycle Overrun Flag Disable */
+    {0xf200, 0x02, 1}, /* Input Process Data Hold Request */
+    {0xf200, 0x03, 1}, /* Output Process Data Hold Request */
+    {0xf200, 0x04, 1}, /* Output Process Data Clear Request */
+    {0x0000, 0x00, 12}, /* Gap */
+    {0xf200, 0x05, 16}, /* Diagnostics Control Word */
+    {0x7020, 0x01, 8}, /* Channel 1, Control */
+    {0x0000, 0x00, 8}, /* Gap */
+    {0x7020, 0x02, 16}, /* Channel 1, Word 1 */
+    {0x7020, 0x03, 8}, /* Channel 2, Control */
+    {0x0000, 0x00, 8}, /* Gap */
+    {0x7020, 0x04, 16}, /* Channel 2, Word 1 */
+    {0x7000, 0x01, 1}, /* Channel 1, Data 1 */
+    {0x7000, 0x02, 1}, /* Channel 2, Data 1 */
+    {0x7000, 0x03, 1}, /* Channel 3, Data 1 */
+    {0x7000, 0x04, 1}, /* Channel 4, Data 1 */
+    {0x7000, 0x05, 1}, /* Channel 5, Data 1 */
+    {0x7000, 0x06, 1}, /* Channel 6, Data 1 */
+    {0x7000, 0x07, 1}, /* Channel 7, Data 1 */
+    {0x7000, 0x08, 1}, /* Channel 8, Data 1 */
+    {0x0000, 0x00, 8}, /* Gap */
+    {0xf100, 0x01, 1}, /* K-Bus Cycle Overrun Flag */
+    {0xf100, 0x02, 1}, /* Input Process Data Hold Ack. */
+    {0xf100, 0x03, 1}, /* Output Process Data Hold Ack. */
+    {0xf100, 0x04, 1}, /* Output Process Data Clear Ack. */
+    {0x0000, 0x00, 11}, /* Gap */
+    {0x10f3, 0x04, 1}, /* New Message Available */
+    {0xf100, 0x05, 16}, /* Diagnostics Status Word */
+    {0x6020, 0x01, 8}, /* Channel 1, Status */
+    {0x0000, 0x00, 8}, /* Gap */
+    {0x6020, 0x02, 16}, /* Channel 1, Word 1 */
+    {0x6020, 0x03, 8}, /* Channel 2, Status */
+    {0x0000, 0x00, 8}, /* Gap */
+    {0x6020, 0x04, 16}, /* Channel 2, Word 1 */
+    {0x6010, 0x01, 1}, /* Channel 1, Data 1 */
+    {0x6010, 0x02, 1}, /* Channel 2, Data 1 */
+    {0x6010, 0x03, 1}, /* Channel 3, Data 1 */
+    {0x6010, 0x04, 1}, /* Channel 4, Data 1 */
+    {0x6010, 0x05, 1}, /* Channel 5, Data 1 */
+    {0x6010, 0x06, 1}, /* Channel 6, Data 1 */
+    {0x6010, 0x07, 1}, /* Channel 7, Data 1 */
+    {0x6010, 0x08, 1}, /* Channel 8, Data 1 */
+    {0x0000, 0x00, 8}, /* Gap */
 };
 
 /*
@@ -90,12 +97,14 @@ static const ec_pdo_entry_info_t slave_0_pdo_entries[] = {
  * 0x1a01 starts at entry 22, which is 0x6010:01, and takes the next 8.
  */
 static const ec_pdo_info_t slave_0_pdos[] = {
-    {0x16ff, 6, slave_0_pdo_entries + 0},
-    {0x1600, 8, slave_0_pdo_entries + 6},
-    {0x1701, 1, slave_0_pdo_entries + 14},
-    {0x1aff, 7, slave_0_pdo_entries + 15},
-    {0x1a01, 8, slave_0_pdo_entries + 22},
-    {0x1b01, 1, slave_0_pdo_entries + 30},
+    {0x16ff, 6, slave_0_pdo_entries + 0}, /* Device Control PDO */
+    {0x1602, 6, slave_0_pdo_entries + 6}, /* RxPDO Mapping Terminal 3 */
+    {0x1600, 8, slave_0_pdo_entries + 12}, /* RxPDO Mapping Terminal 1 */
+    {0x1701, 1, slave_0_pdo_entries + 20}, /* RxPDO Gap after Digital Modules */
+    {0x1aff, 7, slave_0_pdo_entries + 21}, /* Device Status PDO */
+    {0x1a02, 6, slave_0_pdo_entries + 28}, /* TxPDO Mapping Terminal 3 */
+    {0x1a01, 8, slave_0_pdo_entries + 34}, /* TxPDO Mapping Terminal 2 */
+    {0x1b01, 1, slave_0_pdo_entries + 42}, /* TxPDO Gap after Digital Modules */
 };
 
 /*
@@ -107,8 +116,8 @@ static const ec_pdo_info_t slave_0_pdos[] = {
 static const ec_sync_info_t slave_0_syncs[] = {
     {0, EC_DIR_OUTPUT, 0, NULL, EC_WD_DISABLE},
     {1, EC_DIR_INPUT,  0, NULL, EC_WD_DISABLE},
-    {2, EC_DIR_OUTPUT, 3, slave_0_pdos + 0, EC_WD_ENABLE},
-    {3, EC_DIR_INPUT,  3, slave_0_pdos + 3, EC_WD_DISABLE},
+    {2, EC_DIR_OUTPUT, 4, slave_0_pdos + 0, EC_WD_ENABLE},
+    {3, EC_DIR_INPUT,  4, slave_0_pdos + 4, EC_WD_DISABLE},
     {0xff}
 };
 
