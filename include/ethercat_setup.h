@@ -56,4 +56,14 @@ void ethercat_write_outputs(const uint8_t *bits);
  */
 void ethercat_read_inputs(uint8_t *bits);
 
+/*
+ * Read 750-631 Channel 1 status byte (0x6020:01) and 16-bit counter (0x6020:02).
+ */
+void ethercat_read_encoder(uint8_t *status, uint16_t *count);
+
+/*
+ * Write 750-631 Channel 1 control byte (0x7020:01) and preset word (0x7020:02).
+ */
+void ethercat_write_encoder(uint8_t ctrl, uint16_t set_val);
+
 #endif
