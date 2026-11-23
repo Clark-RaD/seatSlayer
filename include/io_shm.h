@@ -23,7 +23,7 @@
 
 #define WAGO_SHM_NAME     "/wago_io"
 #define WAGO_SHM_MAGIC    0x5741474Fu   /* 'WAGO' */
-#define WAGO_SHM_VERSION  2
+#define WAGO_SHM_VERSION  3
 #define WAGO_DO_COUNT     8
 
 enum wago_command {
@@ -58,6 +58,17 @@ struct wago_shm {
     /* Reserved for later modules. C copies raw PDOs here. */
     uint16_t ai_raw[8];
     uint8_t  di_raw[8];
+
+    /* 750-631 Incremental Encoder TxPDO (C writes, Python reads). */
+    uint8_t  enc_status;
+    uint8_t  enc_pad;
+    uint16_t enc_raw_count;
+
+    /* 750-631 Incremental Encoder RxPDO (Python writes, C applies).
+     * Bit 2 (0x04) of enc_ctrl loads enc_set_val into the counter. */
+    uint8_t  enc_ctrl;
+    uint8_t  enc_ctrl_pad;
+    uint16_t enc_set_val;
 
     /* Python increments. C may use this later as a heartbeat. */
     uint32_t heartbeat_py;
