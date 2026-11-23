@@ -57,6 +57,13 @@ static struct wago_shm *shm_create(void)
         return NULL;
     }
 
+    // Override umask so non-root Python processes can read/write
+    if (fchmod(fd, 0666) < 0) {
+        perror("fchmod");
+        close(fd);
+        return NULL;
+    }
+
     if (ftruncate(fd, (off_t)sizeof(struct wago_shm)) < 0) {
         perror("ftruncate");
         close(fd);
