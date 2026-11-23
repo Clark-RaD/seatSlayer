@@ -13,7 +13,14 @@ from __future__ import annotations
 import threading
 import time
 
-from funct import OUTPUTS, Actuation, LoopRequest, stop
+from funct import (
+    OUTPUTS,
+    Actuation,
+    LoopRequest,
+    load_encoder_cal,
+    stop,
+    ticks_to_distance,
+)
 from sequence import get_sequence
 from sequencer import Sequencer
 from wago_shm import SharedIO
@@ -43,6 +50,11 @@ class Engine:
         self._lock = threading.Lock()
         self._alive = threading.Event()
         self._thread = None
+
+    @property
+    def shm(self) -> SharedIO:
+        """Expose SharedIO view for CLI/GUI encoder diagnostics."""
+        return self._io
 
     def start(self) -> None:
         """Start the clock thread. A second call does nothing."""
@@ -124,13 +136,19 @@ class Engine:
         """
         sequence = get_sequence(request.sequence)
         with self._lock:
+            ticks = self._io.encoder_ticks()
             self._sequencer.load(sequence, request.cycles, request.gap_s)
-            phase = self._sequencer.start()
+            phase = self._sequencer.start(encoder_ticks=ticks)
             self._mode = "sequence"
             self._hold = None
             self._apply(phase.call)
 
-    def tick(self, now: float | None = None, inputs: dict[str, int] | None = None) -> None:
+    def tick(
+        self,
+        now: float | None = None,
+        inputs: dict[str, int] | None = None,
+        encoder_ticks: int | None = None,
+    ) -> None:
         """Call the sequencer clock, then write whatever phase it returned.
 
         This is the caller of sequencer.tick(), not a second phase index.
@@ -141,7 +159,8 @@ class Engine:
         inputs comes from the 750-430 via shared memory when the caller does
         not pass a dict. A test can pass its own dict and skip the hardware.
         A phase with until_input ends when that name equals until_value.
-        until_s is the timeout either way.
+        A phase with until_distance ends when calibrated encoder distance
+        reaches target. until_s is the timeout either way.
 
         A manual call with a duration is cleared here when its deadline
         passes. Only the terminals that call named are forced off. Another
@@ -152,8 +171,12 @@ class Engine:
         if inputs is None:
             inputs = self._io.inputs()
         with self._lock:
+            self._io.encoder_clear_ctrl()
+            if encoder_ticks is None:
+                encoder_ticks = self._io.encoder_ticks()
+
             if self._mode == "sequence":
-                phase = self._sequencer.tick(now, inputs)
+                phase = self._sequencer.tick(now, inputs, encoder_ticks=encoder_ticks)
                 if phase is not None:
                     self._apply(phase.call)
                 elif not self._sequencer.state(now)["running"]:
@@ -169,6 +192,22 @@ class Engine:
             self._hold = None
             self._hold_started = None
             self._mode = "idle"
+
+    def encoder_zero(self) -> None:
+        """Reset software unwrapped ticks and pulse 750-631 hardware zero."""
+        with self._lock:
+            self._io.encoder_zero()
+
+    def encoder_debug(self) -> dict:
+        """Return raw 750-631 status, unwrapped ticks, and calibrated distance."""
+        with self._lock:
+            dbg = self._io.encoder_debug()
+            cal = load_encoder_cal()
+            dbg["distance"] = round(ticks_to_distance(dbg["total_ticks"], cal), 4)
+            dbg["unit"] = cal.unit
+            dbg["calibrated"] = cal.calibrated
+            dbg["ticks_per_unit"] = cal.ticks_per_unit
+            return dbg
 
     def request_stop_loop(self) -> bool:
         """Do not start another cycle after the current one finishes.
@@ -192,8 +231,14 @@ class Engine:
     def state(self) -> dict:
         """Return the mode, the stored image, and the sequencer readout."""
         with self._lock:
+            dbg = self._io.encoder_debug()
+            cal = load_encoder_cal()
+            dbg["distance"] = round(ticks_to_distance(dbg["total_ticks"], cal), 4)
+            dbg["unit"] = cal.unit
+            dbg["calibrated"] = cal.calibrated
             return {
                 "mode": self._mode,
                 "image": list(self._image),
+                "encoder": dbg,
                 "sequence": self._sequencer.state(time.monotonic()),
             }

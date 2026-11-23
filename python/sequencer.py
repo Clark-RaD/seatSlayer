@@ -2,13 +2,15 @@
 
 The sequencer does not decide which actuators move. sequence.py did that.
 It does not write shared memory. engine.py applies the current phase.
-A phase ends on its own condition: time now, an input later.
+A phase ends on its own condition: time now, an input or calibrated
+encoder distance later.
 """
 
 
 from __future__ import annotations
 
 import time
+from funct import load_encoder_cal, ticks_to_distance
 from sequence import Phase, Sequence
 
 
@@ -30,6 +32,7 @@ class Sequencer:
         self._stop_requested = False
         self._in_gap = False
         self._phase_started: float | None = None
+        self._phase_start_ticks: int | None = None
 
 
     def load(self, sequence: Sequence, cycles: int, gap_s: float = 0.0) -> None:
@@ -52,10 +55,11 @@ class Sequencer:
         self._index = 0
         self._in_gap = False
         self._phase_started = None
+        self._phase_start_ticks = None
         self._stop_requested = False
 
 
-    def start(self, now: float | None = None) -> Phase:
+    def start(self, now: float | None = None, encoder_ticks: int = 0) -> Phase:
         """Begin at phase 0 of the loaded sequence.
 
         The returned phase is the one the engine should apply. now is the
@@ -64,7 +68,7 @@ class Sequencer:
         already running, is rejected.
 
         A stop request from an earlier run is cleared here. request_stop_loop()
-        during this run sets it agian.
+        during this run sets it again.
         """
         if self._sequence is None:
             raise RuntimeError("no sequence loaded")
@@ -75,6 +79,7 @@ class Sequencer:
         self._in_gap = False
         self._index = 0
         self._phase_started = time.monotonic() if now is None else now
+        self._phase_start_ticks = encoder_ticks
         phase = self._sequence.phases[self._index]
         return phase
 
@@ -82,15 +87,17 @@ class Sequencer:
     def tick(
         self,
         now: float | None = None,
-        inputs: dict[str, int] | None = None
+        inputs: dict[str, int] | None = None,
+        encoder_ticks: int | None = None,
     ) -> Phase | None:
         """Advance the sequence if the current phase is done.
 
-        Returns the pahse the engine should apply. None means apply nothing
+        Returns the phase the engine should apply. None means apply nothing
         new: the run is over, or the gap between cycles is still counting.
         During a gap the outputs stay as the last phase left them.
 
-        A phase ends on until_input when thta input equals until_value.
+        A phase ends on until_input when that input equals until_value,
+        or on until_distance when calibrated encoder position reaches target.
         """
         if not self._running or self._sequence is None:
             return None
@@ -98,6 +105,8 @@ class Sequencer:
             now = time.monotonic()
         if self._phase_started is None:
             self._phase_started = now
+        if self._phase_start_ticks is None and encoder_ticks is not None:
+            self._phase_start_ticks = encoder_ticks
 
         if self._in_gap:
             if now - self._phase_started < self._gap_s:
@@ -105,14 +114,16 @@ class Sequencer:
             self._in_gap = False
             self._index = 0
             self._phase_started = now
+            self._phase_start_ticks = encoder_ticks
             return self._sequence.phases[0]
 
         phase = self._sequence.phases[self._index]
-        if not self._phase_done(phase, now, inputs or {}):
+        if not self._phase_done(phase, now, inputs or {}, encoder_ticks):
             return phase
 
         self._index += 1
         self._phase_started = now
+        self._phase_start_ticks = encoder_ticks
         if self._index < len(self._sequence.phases):
             return self._sequence.phases[self._index]
 
@@ -121,6 +132,7 @@ class Sequencer:
         if self._stop_requested or self._current_n >= self._cycles:
             self._running = False
             self._phase_started = None
+            self._phase_start_ticks = None
             return None
         if self._gap_s > 0:
             self._in_gap = True
@@ -128,15 +140,38 @@ class Sequencer:
         return self._sequence.phases[0]
 
 
-    def _phase_done(self, phase: Phase, now: float, inputs: dict[str, int]) -> bool:
+    def _phase_done(
+        self,
+        phase: Phase,
+        now: float,
+        inputs: dict[str, int],
+        encoder_ticks: int | None = None,
+    ) -> bool:
         """True when this phase's end condition is met.
 
-        The input check comes first, so a sensor can finish the phase before
-        the timeout.
+        Input and encoder distance checks come first so sensors finish
+        the phase before the safety timeout.
         """
         if phase.until_input is not None:
             if inputs.get(phase.until_input) == phase.until_value:
                 return True
+
+        if phase.until_distance is not None and encoder_ticks is not None:
+            cal = load_encoder_cal()
+            if phase.distance_mode == "rel":
+                start_ticks = self._phase_start_ticks if self._phase_start_ticks is not None else encoder_ticks
+                traveled = abs(ticks_to_distance(encoder_ticks - start_ticks, cal))
+                if traveled >= abs(phase.until_distance):
+                    return True
+            else:
+                start_ticks = self._phase_start_ticks if self._phase_start_ticks is not None else encoder_ticks
+                start_dist = ticks_to_distance(start_ticks, cal)
+                curr_dist = ticks_to_distance(encoder_ticks, cal)
+                if phase.until_distance >= start_dist and curr_dist >= phase.until_distance:
+                    return True
+                if phase.until_distance < start_dist and curr_dist <= phase.until_distance:
+                    return True
+
         started = self._phase_started if self._phase_started is not None else now
         return now - started >= phase.until_s
 
@@ -145,9 +180,9 @@ class Sequencer:
         """Do not start another cycle after the current one finishes.
 
         The current cycle runs through its remaining phases. The gap after
-        this cycle is skipped, adn the remaining cycles are not run. Outputs
+        this cycle is skipped, and the remaining cycles are not run. Outputs
         stay as the last phase left them. stop() in funct.py is what forces
-        the terminals off
+        the terminals off.
 
         Returns True so the caller can see the request was recorded. A second
         call while the flag is already set does nothing. start() clears the
@@ -200,10 +235,8 @@ class Sequencer:
             "phase_id": None if phase is None else phase.phase_id,
             "phase_name": None if phase is None else phase.name,
             "until_input": None if phase is None else phase.until_input,
+            "until_distance": None if phase is None else phase.until_distance,
             "remaining_s": round(remaining, 3),
             "current_n": self._current_n,
             "cycles": self._cycles,
         }
-
-
-

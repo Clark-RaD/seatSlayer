@@ -6,8 +6,17 @@ the result. This file does not name a terminal and does not build a phase.
 
 from __future__ import annotations
 
+import time
 from engine import Engine
-from funct import extend, retract, run_loop, stop
+from funct import (
+    calibrate_from_points,
+    extend,
+    load_encoder_cal,
+    retract,
+    run_loop,
+    stop,
+    ticks_to_distance,
+)
 
 
 class Cli:
@@ -26,6 +35,7 @@ class Cli:
         print("stop_loop")
         print("reset")
         print("status")
+        print("enc status | enc zero | enc watch [seconds] | enc cal <distance> [unit]")
         print("quit")
         while True:
             try:
@@ -59,11 +69,91 @@ class Cli:
                 self.engine.reset_count()
             elif cmd == "status":
                 print(self.engine.state())
+            elif cmd == "enc":
+                self._handle_enc(args)
             else:
                 print("unknown command")
         except (IndexError, TypeError, ValueError, RuntimeError) as exc:
             print(f"error: {exc}")
         return False
+
+    def _handle_enc(self, args: list[str]) -> None:
+        """Handle 750-631 encoder diagnostics and two-point calibration."""
+        if not args or args[0] == "status":
+            self._print_enc_status()
+            return
+
+        sub = args[0]
+        shm = self._get_shm()
+
+        if sub == "zero":
+            if hasattr(self.engine, "encoder_zero"):
+                self.engine.encoder_zero()
+            else:
+                shm.encoder_zero()
+                time.sleep(0.01)
+                shm.encoder_clear_ctrl()
+            print("encoder zeroed (ticks=0, distance=0.0)")
+
+        elif sub == "watch":
+            duration = float(args[1]) if len(args) > 1 else 5.0
+            end_time = time.monotonic() + duration
+            print(f"watching 750-631 for {duration:.1f}s (Ctrl-C to stop)...")
+            try:
+                while time.monotonic() < end_time:
+                    self._print_enc_status()
+                    time.sleep(0.25)
+            except KeyboardInterrupt:
+                print()
+
+        elif sub == "cal":
+            if len(args) < 2:
+                raise ValueError("usage: enc cal <known_distance> [unit]")
+            known_distance = float(args[1])
+            unit = args[2] if len(args) > 2 else "mm"
+
+            input("1) Move actuator to start mark, then press Enter to zero... ")
+            if hasattr(self.engine, "encoder_zero"):
+                self.engine.encoder_zero()
+            else:
+                shm.encoder_zero()
+                time.sleep(0.01)
+                shm.encoder_clear_ctrl()
+            start_ticks = shm.encoder_ticks()
+
+            input(f"2) Move actuator by {known_distance} {unit}, then press Enter... ")
+            end_ticks = shm.encoder_ticks()
+
+            cal = calibrate_from_points(
+                start_ticks=start_ticks,
+                end_ticks=end_ticks,
+                known_distance=known_distance,
+                unit=unit,
+            )
+            print(
+                f"calibrated: {cal.ticks_per_unit:.4f} ticks/{cal.unit} "
+                f"(delta={end_ticks - start_ticks} ticks over {known_distance} {cal.unit})"
+            )
+        else:
+            raise ValueError("usage: enc status | enc zero | enc watch [s] | enc cal <dist> [unit]")
+
+    def _print_enc_status(self) -> None:
+        shm = self._get_shm()
+        dbg = shm.encoder_debug()
+        cal = load_encoder_cal()
+        dist = ticks_to_distance(dbg["total_ticks"], cal)
+        cal_flag = "CAL" if cal.calibrated else "UNCAL"
+        print(
+            f"750-631 | raw={dbg['raw_count']:5d} | ticks={dbg['total_ticks']:8d} | "
+            f"dist={dist:8.3f} {cal.unit} ({cal_flag}) | "
+            f"status=0x{dbg['status_byte']:02X} | ctrl=0x{dbg['ctrl_byte']:02X}"
+        )
+
+    def _get_shm(self):
+        shm = getattr(self.engine, "_shm", None) or getattr(self.engine, "shm", None)
+        if shm is None:
+            raise RuntimeError("shared memory handle not exposed on Engine")
+        return shm
 
 
 def _names(args: list[str]) -> list[str]:
