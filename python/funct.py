@@ -278,3 +278,7 @@ def _names(actuators: tuple[str, ...]) -> tuple[str, ...]:
     """Accept separate strings or one list, and reject duplicates."""
     if len(actuators) == 1 and not isinstance(actuators[0], str):
         actuators = tuple(actuators[0])
+    names = tuple(actuators)
+    if len(set(names)) != len(names):
+        raise ValueError(f"duplicate actuator in {names}")
+    return names
