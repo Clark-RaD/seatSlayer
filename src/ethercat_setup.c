@@ -38,6 +38,14 @@ static unsigned int do_offset[DO_COUNT];
 static unsigned int do_bit[DO_COUNT];
 static unsigned int di_offset[DI_COUNT];
 static unsigned int di_bit[DI_COUNT];
+static unsigned int enc_ctrl_offset;
+static unsigned int enc_ctrl_bit;
+static unsigned int enc_set_val_offset;
+static unsigned int enc_set_val_bit;
+static unsigned int enc_status_offset;
+static unsigned int enc_status_bit;
+static unsigned int enc_count_offset;
+static unsigned int enc_count_bit;
 
 /*
  * One row per PDO entry the coupler published.
@@ -155,6 +163,19 @@ static const ec_pdo_entry_reg_t di_regs[] = {
     {}
 };
 
+/*
+ * 750-631 Incremental Encoder Channel 1 entries.
+ * 0x7020:01/02 are RxPDO (Control & Preset Value).
+ * 0x6020:01/02 are TxPDO (Status & Counter Value).
+ */
+static const ec_pdo_entry_reg_t enc_regs[] = {
+    {SLAVE_ALIAS, SLAVE_POSITION, VENDOR_ID, PRODUCT_CODE, 0x7020, 0x01, &enc_ctrl_offset, &enc_ctrl_bit},
+    {SLAVE_ALIAS, SLAVE_POSITION, VENDOR_ID, PRODUCT_CODE, 0x7020, 0x02, &enc_set_val_offset, &enc_set_val_bit},
+    {SLAVE_ALIAS, SLAVE_POSITION, VENDOR_ID, PRODUCT_CODE, 0x6020, 0x01, &enc_status_offset, &enc_status_bit},
+    {SLAVE_ALIAS, SLAVE_POSITION, VENDOR_ID, PRODUCT_CODE, 0x6020, 0x02, &enc_count_offset, &enc_count_bit},
+    {}
+};
+
 int ethercat_init(void)
 {
     /*
@@ -197,6 +218,11 @@ int ethercat_init(void)
         fprintf(stderr, "ERROR: Failed to register input PDO entries\n");
         return -1;
     }
+    
+    if (ecrt_domain_reg_pdo_entry_list(domain, enc_regs)) {
+    fprintf(stderr, "ERROR: Failed to register encoder PDO entries\n");
+    return -1;
+}
 
     printf("Activating master...\n");
     if (ecrt_master_activate(master)) {
@@ -219,6 +245,10 @@ int ethercat_init(void)
         printf("  in[%d]   0x6010:%02d  offset=%u bit=%u\n",
                i, i + 1, di_offset[i], di_bit[i]);
     }
+    printf("  enc ctrl  0x7020:01  offset=%u bit=%u\n", enc_ctrl_offset, enc_ctrl_bit);
+    printf("  enc set   0x7020:02  offset=%u\n", enc_set_val_offset);
+    printf("  enc stat  0x6020:01  offset=%u bit=%u\n", enc_status_offset, enc_status_bit);
+    printf("  enc count 0x6020:02  offset=%u\n", enc_count_offset);
     return 0;
 }
 
@@ -282,4 +312,26 @@ void ethercat_read_inputs(uint8_t *bits)
     for (int i = 0; i < DI_COUNT; i++) {
         bits[i] = EC_READ_BIT(domain_pd + di_offset[i], di_bit[i]) ? 1 : 0;
     }
+}
+
+void ethercat_write_encoder(uint8_t ctrl, uint16_t set_val)
+{
+    /*
+     * Write the control byte and the preset value.
+     * Bit 2 of ctrl (0x04) tells the module to load set_val.
+     * wago_io calls this only when Python has set a non-zero ctrl.
+     */
+    EC_WRITE_BIT(domain_pd + enc_ctrl_offset, enc_ctrl_bit, (ctrl & 0x04) ? 1 : 0);
+    EC_WRITE_U16(domain_pd + enc_set_val_offset, set_val);
+}
+
+void ethercat_read_encoder(uint8_t *status, uint16_t *raw_count)
+{
+    /*
+     * Read status and the raw 16-bit counter.
+     * The caller (wago_io) copies these into shared memory.
+     * Python unwraps the counter into a continuous tick count.
+     */
+    *status = EC_READ_BIT(domain_pd + enc_status_offset, enc_status_bit) ? 1 : 0;
+    *raw_count = EC_READ_U16(domain_pd + enc_count_offset);
 }
