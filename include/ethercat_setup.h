@@ -12,6 +12,9 @@
  *
  * DI_COUNT is the number of registered inputs on the 750-430.
  * di_raw[0] is 0x6010:01. di_raw[7] is 0x6010:08.
+ *
+ * The 750-631 incremental encoder is registered separately.
+ * enc_ctrl / enc_set_val are written; enc_status / enc_raw_count are read.
  */
 
 #ifndef ETHERCAT_SETUP_H
@@ -55,5 +58,13 @@ void ethercat_write_outputs(const uint8_t *bits);
  * bits[i] is 0 or 1. This function does not know sensor names.
  */
 void ethercat_read_inputs(uint8_t *bits);
+
+/*
+ * 750-631 Channel 1.
+ * ctrl bit 2 (0x04) loads set_val into the counter.
+ * status and raw_count come from the TxPDO.
+ */
+void ethercat_write_encoder(uint8_t ctrl, uint16_t set_val);
+void ethercat_read_encoder(uint8_t *status, uint16_t *raw_count);
 
 #endif
