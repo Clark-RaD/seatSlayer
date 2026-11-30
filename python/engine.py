@@ -34,7 +34,10 @@ class Engine:
     """
 
     def __init__(self) -> None:
-        self._io = SharedIO()
+        if os.environ.get("SEATSLAYER_MOCK"):
+            self._io = MockIO()
+        else:
+            self._io = SharedIO()
         self._sequencer = Sequencer()
         self._image = [0 for _ in OUTPUTS]
         self._mode = "idle"

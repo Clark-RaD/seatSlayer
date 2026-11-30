@@ -24,9 +24,14 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--cli", action="store_true")
     parser.add_argument("--gui", action="store_true")
+    parser.add_argument("--mock", action="store_true",
+                        help="use in-memory I/O instead of the real coupler")
     args = parser.parse_args()
     use_cli = args.cli or not args.gui
     use_gui = args.gui
+
+    if args.mock:
+        os.environ["SEATSLAYER_MOCK"] = "1"
 
     if use_gui:
         from PySide6.QtWidgets import QApplication
