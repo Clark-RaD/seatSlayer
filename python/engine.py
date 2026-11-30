@@ -12,10 +12,12 @@ from __future__ import annotations
 
 import threading
 import time
+import os
 
 from funct import OUTPUTS, Actuation, LoopRequest, stop
 from sequence import get_sequence
 from sequencer import Sequencer
+from mock_io import MockIO
 from wago_shm import SharedIO
 
 TICK_S = 0.02

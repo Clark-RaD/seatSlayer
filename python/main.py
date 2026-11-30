@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import argparse
 import threading
+import os
 
 from cli import Cli
 from engine import Engine
-from gui_funct import Gui
+#from gui_funct import Gui
 
 
 def main() -> int:
@@ -35,6 +36,7 @@ def main() -> int:
 
     if use_gui:
         from PySide6.QtWidgets import QApplication
+        from gui_funct import Gui
         app = QApplication.instance() or QApplication([])
 
     try:

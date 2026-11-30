@@ -50,6 +50,7 @@ class Cli:
         print("help")
         print("quit")
         print("home_drop")
+        print("set_input <name> <0|1>   (mock only)")
 
     def handle(self, line: str) -> bool:
         """Run one command. Return True if the console should exit."""
@@ -84,6 +85,20 @@ class Cli:
                 print(self.engine.state())
             elif cmd in ("help", "?"):
                 self._print_help()
+            elif cmd == "set_input":
+                if len(args) != 2:
+                    print("usage: set_input <name> <0|1>")
+                    return False
+                if not hasattr(self.engine._io, "set_input"):
+                    print("set_input is only available with --mock")
+                    return False
+                name, val = args
+                try:
+                    self.engine._io.set_input(name, int(val))
+                except ValueError:
+                    print("value must be 0 or 1")
+                    return False
+                print(f"{name} = {val}")
             else:
                 print("unknown command")
         except (IndexError, TypeError, ValueError, RuntimeError) as exc:

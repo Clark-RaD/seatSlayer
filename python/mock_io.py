@@ -12,11 +12,17 @@ from __future__ import annotations
 import time
 
 
+class _MockData:
+    """Stand-in for the ctypes structure so engine._apply can write out[]."""
+    def __init__(self) -> None:
+        self.out = [0] * 8
+
+
 class MockIO:
     """Fake the I/O whiteboard so sequences can run without hardware."""
 
     def __init__(self) -> None:
-        self.out = [0] * 8
+        self.data = _MockData()
         self.applied = [0] * 8
         self.command = 0
         self.running = 0
@@ -27,13 +33,13 @@ class MockIO:
         }
         self._enc_total_ticks = 0
         self._enc_last_time = time.monotonic()
-        self._enc_rate = 0          # ticks per second while moving
+        self._enc_rate = 0
 
     def request(self, image) -> None:
         for i, v in enumerate(image):
             if i < 8:
-                self.out[i] = 1 if v else 0
-        self.applied = list(self.out)
+                self.data.out[i] = 1 if v else 0
+        self.applied = list(self.data.out)
 
     def run(self) -> None:
         self.command = 1
@@ -42,7 +48,8 @@ class MockIO:
     def stop(self) -> None:
         self.command = 2
         self.running = 0
-        self.out = [0] * 8
+        for i in range(8):
+            self.data.out[i] = 0
         self.applied = [0] * 8
         self._enc_rate = 0
 
@@ -59,13 +66,16 @@ class MockIO:
         now = time.monotonic()
         dt = now - self._enc_last_time
         self._enc_last_time = now
-        if any(self.out) and self.running:
-            self._enc_rate = 500          # arbitrary ticks/s for testing
+        if any(self.data.out) and self.running:
+            self._enc_rate = 500
             self._enc_total_ticks += int(self._enc_rate * dt)
         return self._enc_total_ticks
 
     def encoder_zero(self) -> None:
         self._enc_total_ticks = 0
+
+    def encoder_clear_ctrl(self) -> None:
+        pass
 
     def encoder_debug(self) -> dict:
         return {
@@ -81,7 +91,7 @@ class MockIO:
             "command": self.command,
             "running": self.running,
             "error": 0,
-            "out": list(self.out),
+            "out": list(self.data.out),
             "applied": list(self.applied),
             "inputs": self.inputs(),
             "encoder": self.encoder_debug(),
