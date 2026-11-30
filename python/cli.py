@@ -36,6 +36,20 @@ class Cli:
             if line and self.handle(line):
                 return
 
+    def _print_help(self) -> None:
+        """Print every command the REPL accepts."""
+        print("extend <actuator> [seconds]")
+        print("retract <actuator> [seconds]")
+        print("stop [actuator]")
+        print("run <cycles> <sequence> [gap]")
+        print("stop_loop")
+        print("reset")
+        print("status")
+        print("inputs")
+        print("enc status | enc zero | enc watch [seconds] | enc move <actuator> <target_ticks> [timeout_s] | enc cal <distance> [unit]")
+        print("help")
+        print("quit")
+
     def handle(self, line: str) -> bool:
         """Run one command. Return True if the console should exit."""
         parts = line.split()
@@ -59,6 +73,8 @@ class Cli:
                 self.engine.reset_count()
             elif cmd == "status":
                 print(self.engine.state())
+            elif cmd in ("help", "?"):
+                self._print_help()
             else:
                 print("unknown command")
         except (IndexError, TypeError, ValueError, RuntimeError) as exc:
