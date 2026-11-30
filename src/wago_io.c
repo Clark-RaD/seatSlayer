@@ -157,6 +157,19 @@ int main(void)
         ethercat_read_inputs(inputs);
         memcpy(shm->di_raw, inputs, DI_COUNT);
 
+        /* Encoder: copy status and raw count into shared memory.
+        * Python unwraps the 16-bit counter. If Python set the control
+        * bit, write the preset before we queue the frame. */
+        uint8_t enc_status = 0;
+        uint16_t enc_raw = 0;
+        ethercat_read_encoder(&enc_status, &enc_raw);
+        shm->enc_status = enc_status;
+        shm->enc_raw_count = enc_raw;
+
+        if (shm->enc_ctrl & 0x04) {
+            ethercat_write_encoder(shm->enc_ctrl, shm->enc_set_val);
+        }
+
         uint8_t bits[DO_COUNT];
         outputs_for_this_cycle(bits);
         ethercat_write_outputs(bits);
@@ -185,6 +198,8 @@ int main(void)
     if (shm) {
         memset(shm->out, 0, DO_COUNT);
         memset(shm->applied, 0, DO_COUNT);
+        shm->enc_ctrl = 0;
+        shm->enc_set_val = 0;
         shm->running = 0;
         shm->command = CMD_STOP;
     }
