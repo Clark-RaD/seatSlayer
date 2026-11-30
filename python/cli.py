@@ -49,6 +49,7 @@ class Cli:
         print("enc status | enc zero | enc watch [seconds] | enc move <actuator> <target_ticks> [timeout_s] | enc cal <distance> [unit]")
         print("help")
         print("quit")
+        print("home_drop")
 
     def handle(self, line: str) -> bool:
         """Run one command. Return True if the console should exit."""
@@ -67,6 +68,14 @@ class Cli:
                 gap = float(args[2]) if len(args) > 2 else 0.0
                 request = run_loop(int(args[0]), args[1], gap_s=gap)
                 self.engine.start_loop(request)
+            elif cmd == "home_drop":
+                answer = input("Ready to zero? Caution: drop actuator will raise the plate. (Y/N) ").strip().lower()
+                if answer != "y":
+                    print("homing cancelled")
+                    return False
+                request = run_loop(1, "drop_actuator_homing")
+                self.engine.start_loop(request)
+                print("homing started")
             elif cmd == "stop_loop":
                 self.engine.request_stop_loop()
             elif cmd == "reset":

@@ -100,10 +100,29 @@ def drop_sensor_sequence() -> Sequence:
     )
     return Sequence("drop_sensor_sequence", phases)
 
+def drop_actuator_homing() -> Sequence:
+    """Retract drop until the homing switch is seen, then clear.
+
+    The caller (CLI or GUI) is responsible for the operator prompt
+    and for recording the encoder value as zero after this sequence
+    finishes. The hall module and the zero flag are not handled here.
+    """
+    actuator = "drop"
+    retract_call = retract(actuator)
+    phases = (
+        Phase("1.a", "retract_to_home", retract_call,
+              until_s=30.0,
+              until_input="home_switch",
+              until_value=1),
+        Phase("1.b", "clear", stop(actuator), until_s=0.1),
+    )
+    return Sequence("drop_actuator_homing", phases)
+
 
 SEQUENCES = {
     "drop_test_sequence": drop_test_sequence,
     "drop_sensor_sequence": drop_sensor_sequence,
+    "drop_actuator_homing": drop_actuator_homing,
 }
 
 

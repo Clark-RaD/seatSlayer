@@ -64,7 +64,11 @@ class LoopRequest:
     gap_s: float
 
 
-SEQUENCES = ("drop_test_sequence", "drop_sensor_sequence",)
+SEQUENCES = (
+    "drop_test_sequence",
+    "drop_sensor_sequence",
+    "drop_actuator_homing",
+)
 
 def run_loop(cycles: int, sequence: str, gap_s: float = 0.0) -> LoopRequest:
     """Ask the sequencer to run a predefined sequence.
