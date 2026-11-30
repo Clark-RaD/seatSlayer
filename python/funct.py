@@ -31,6 +31,7 @@ INPUTS = (
 ACTUATORS = {
     "drop": {"extend": "do1_a", "retract": "do1_b", "max_hold_s": 30.0},
     "pull": {"extend": "do1_c", "retract": "do1_d", "max_hold_s": 30.0},
+    "magnet": {"extend": "do1_e", "retract": None, "max_hold_s": None},
 }
 
 
@@ -68,6 +69,7 @@ SEQUENCES = (
     "drop_test_sequence",
     "drop_sensor_sequence",
     "drop_actuator_homing",
+    "drop_cycle_guarded",
 )
 
 def run_loop(cycles: int, sequence: str, gap_s: float = 0.0) -> LoopRequest:
@@ -168,9 +170,10 @@ def _call(action: str, actuators: tuple[str, ...], duration_s: float | None) -> 
         if name not in ACTUATORS:
             raise ValueError(f"unknown actuator {name!r}")
         spec = ACTUATORS[name]
-        if duration_s is not None and duration_s > spec["max_hold_s"]:
+        limit = spec["max_hold_s"]
+        if duration_s is not None and limit is not None and duration_s > limit:
             raise ValueError(
-                f"duration_s {duration_s} exceeds {name} limit {spec['max_hold_s']}"
+                f"duration_s {duration_s} exceeds {name} limit {limit}"
             )
         for column in ("extend", "retract"):
             channel = spec[column]

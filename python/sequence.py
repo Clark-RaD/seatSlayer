@@ -119,11 +119,44 @@ def drop_actuator_homing() -> Sequence:
     )
     return Sequence("drop_actuator_homing", phases)
 
+def drop_cycle_guarded() -> Sequence:
+    """One guarded drop cycle.
+
+    1.a extends until bag_plate_switch is high or the encoder
+        reaches a placeholder tick count.
+    1.b energizes the magnet for a short fixed time.
+    1.c retracts until home_switch is high.
+    1.d clears everything.
+
+    The real position window (offset_start ± 10 %) and the
+    zero/pick flags are not enforced yet. This phase list is
+    enough to exercise the new until_position path under the mock.
+    """
+    extend_call = extend("drop")
+    magnet_on = extend("magnet", duration_s=1.0)
+    retract_call = retract("drop")
+    clear = stop()
+    phases = (
+        Phase("1.a", "extend_to_bag", extend_call,
+              until_s=15.0,
+              until_input="bag_plate_switch", until_value=1,
+              until_position=2000),          # placeholder ticks
+        Phase("1.b", "energize", magnet_on,
+              until_s=1.0),
+        Phase("1.c", "retract_home", retract_call,
+              until_s=15.0,
+              until_input="home_switch", until_value=1),
+        Phase("1.d", "clear", clear,
+              until_s=0.1),
+    )
+    return Sequence("drop_cycle_guarded", phases)
+
 
 SEQUENCES = {
     "drop_test_sequence": drop_test_sequence,
     "drop_sensor_sequence": drop_sensor_sequence,
     "drop_actuator_homing": drop_actuator_homing,
+    "drop_cycle_guarded": drop_cycle_guarded,
 }
 
 
