@@ -37,6 +37,7 @@ class Phase:
     until_s: float
     until_input: str | None = None
     until_value: int = 1
+    until_position: int | None = None
 
 
 @dataclass(frozen=True)

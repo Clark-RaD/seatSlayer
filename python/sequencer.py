@@ -82,7 +82,8 @@ class Sequencer:
     def tick(
         self,
         now: float | None = None,
-        inputs: dict[str, int] | None = None
+        inputs: dict[str, int] | None = None,
+        position: int | None = None
     ) -> Phase | None:
         """Advance the sequence if the current phase is done.
 
@@ -108,7 +109,7 @@ class Sequencer:
             return self._sequence.phases[0]
 
         phase = self._sequence.phases[self._index]
-        if not self._phase_done(phase, now, inputs or {}):
+        if not self._phase_done(phase, now, inputs or {}, position):
             return phase
 
         self._index += 1
@@ -128,14 +129,24 @@ class Sequencer:
         return self._sequence.phases[0]
 
 
-    def _phase_done(self, phase: Phase, now: float, inputs: dict[str, int]) -> bool:
+    def _phase_done(
+        self,
+        phase: Phase,
+        now: float,
+        inputs: dict[str, int],
+        position: int | None,
+    ) -> bool:
         """True when this phase's end condition is met.
 
-        The input check comes first, so a sensor can finish the phase before
-        the timeout.
+        A named input ends the phase when it matches. A until_position
+        ends the phase when the encoder ticks reach or pass that value.
+        until_s is the timeout if neither condition is met.
         """
         if phase.until_input is not None:
             if inputs.get(phase.until_input) == phase.until_value:
+                return True
+        if phase.until_position is not None and position is not None:
+            if position >= phase.until_position:
                 return True
         started = self._phase_started if self._phase_started is not None else now
         return now - started >= phase.until_s

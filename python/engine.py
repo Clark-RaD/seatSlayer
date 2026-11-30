@@ -156,9 +156,14 @@ class Engine:
             now = time.monotonic()
         if inputs is None:
             inputs = self._io.inputs()
+        position = None
+        if hasattr(self._io, "encoder_debug"):
+            dbg = self._io.encoder_debug()
+            # For now just pass total_ticks; distance conversion can come later
+            position = dbg.get("total_ticks")
         with self._lock:
             if self._mode == "sequence":
-                phase = self._sequencer.tick(now, inputs)
+                phase = self._sequencer.tick(now, inputs, position)
                 if phase is not None:
                     self._apply(phase.call)
                 elif not self._sequencer.state(now)["running"]:
