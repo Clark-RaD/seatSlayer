@@ -1,0 +1,33 @@
+
+Wago stack module order:
+
+750-354  | 750-602 | 750-530 | 750-430 | 750-631 : 000-004 | 750-600
+Ethercat | Power   | Output  | Input   | Encoder           | End
+
+Wago stack wiring:
+
+602-2 <---> +24 VDC
+602-3 <---> -24 VDC
+602-5 <---> 004-2
+602-7 <---> 004-3
+
+530-1 <---> K1-8 (+) drop actuator extend
+530-2 <---> K2-8 (+) drop actuator retract
+
+430-1 <---> Magnet plate switch
+430-2 <---> Drop actuator home switch
+
+631-1 <--->
+631-2 <--->
+631-5 <--->
+631-6 <--->
+
+
+Actuator Wiring:
+
+Red    <---> HAL 5V
+Black  <---> HAL Ground
+Blue   <---> Motor + (extend)
+Brown  <---> Motor - (retract)
+Yellow <---> HAL 1
+Orange <---> HAL 2
