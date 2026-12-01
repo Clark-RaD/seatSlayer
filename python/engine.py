@@ -10,6 +10,7 @@ None in an image means leave that terminal as it is. 0 forces it off.
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 
@@ -20,7 +21,9 @@ from funct import (
     load_encoder_cal,
     stop,
     ticks_to_distance,
+    with_input_aliases,
 )
+from mock_io import MockIO
 from sequence import get_sequence
 from sequencer import Sequencer
 from wago_shm import SharedIO
@@ -41,7 +44,11 @@ class Engine:
     """
 
     def __init__(self) -> None:
-        self._io = SharedIO()
+        # SEATSLAYER_MOCK (set by main.py --mock) swaps in in-memory I/O.
+        if os.environ.get("SEATSLAYER_MOCK"):
+            self._io = MockIO()
+        else:
+            self._io = SharedIO()
         self._sequencer = Sequencer()
         self._image = [0 for _ in OUTPUTS]
         self._mode = "idle"
@@ -52,7 +59,7 @@ class Engine:
         self._thread = None
 
     @property
-    def shm(self) -> SharedIO:
+    def shm(self):
         """Expose SharedIO view for CLI/GUI encoder diagnostics."""
         return self._io
 
@@ -170,6 +177,7 @@ class Engine:
             now = time.monotonic()
         if inputs is None:
             inputs = self._io.inputs()
+        inputs = with_input_aliases(inputs)
         with self._lock:
             self._io.encoder_clear_ctrl()
             if encoder_ticks is None:

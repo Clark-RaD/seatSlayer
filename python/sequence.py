@@ -26,7 +26,8 @@ class Phase:
     is the condition used while there's no position sensors.
     
     until_input ends the phase when that input equals until_value.
-    The input names are funct.INPUTS, such as "di1_a". until_s is then the
+    The input names are funct.INPUTS, such as "di1_a", or an alias from
+    funct.INPUT_ALIASES, such as "home_switch". until_s is then the
     timeout, so a missed sensor cannot hold the actuator on.
 
     until_distance ends the phase when the calibrated 750-631 encoder
@@ -137,10 +138,60 @@ def drop_distance_sequence() -> Sequence:
     return Sequence("drop_distance_sequence", phases)
 
 
+def drop_actuator_homing() -> Sequence:
+    """Retract drop until the home switch is seen, then clear.
+
+    The caller (CLI or GUI) is responsible for the operator prompt and for
+    recording the encoder value as zero after this sequence finishes. The
+    zero flag is not handled here.
+    """
+    actuator = "drop"
+    retract_call = retract(actuator)
+    phases = (
+        Phase("1.a", "retract_to_home", retract_call,
+              until_s=30.0,
+              until_input="home_switch",
+              until_value=1),
+        Phase("1.b", "clear", stop(actuator), until_s=0.1),
+    )
+    return Sequence("drop_actuator_homing", phases)
+
+
+def drop_cycle_guarded() -> Sequence:
+    """One guarded drop cycle (WORK IN PROGRESS, see Drop Cycle Guarded.pdf).
+
+    1.a extends drop until the magnet plate switch closes, or until the
+        placeholder travel is reached (until_s is the hard timeout).
+    1.b stops drop.
+    1.c energizes the magnet and lets it settle. The magnet stays on
+        because later phases do not name it.
+    1.d retracts drop until the home switch closes.
+    1.e clears everything, which also drops the magnet.
+
+    Not enforced yet: the zero/pick flags, the offset_start +/- 10 % window,
+    the 1.5 inch release check, and the fault monitor.
+    """
+    phases = (
+        Phase("1.a", "extend_to_plate", extend("drop"),
+              until_s=15.0,
+              until_input="magnet_plate_switch", until_value=1,
+              until_ticks=2000, distance_mode="rel"),   # placeholder travel
+        Phase("1.b", "stop_drop", stop("drop"), until_s=0.2),
+        Phase("1.c", "energize_magnet", extend("magnet"), until_s=0.5),
+        Phase("1.d", "retract_home", retract("drop"),
+              until_s=15.0,
+              until_input="home_switch", until_value=1),
+        Phase("1.e", "clear", stop(), until_s=0.1),
+    )
+    return Sequence("drop_cycle_guarded", phases)
+
+
 SEQUENCES = {
     "drop_test_sequence": drop_test_sequence,
     "drop_sensor_sequence": drop_sensor_sequence,
     "drop_distance_sequence": drop_distance_sequence,
+    "drop_actuator_homing": drop_actuator_homing,
+    "drop_cycle_guarded": drop_cycle_guarded,
 }
 
 

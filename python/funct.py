@@ -29,11 +29,36 @@ INPUTS = (
     "di1_e", "di1_f", "di1_g", "di1_h",
 )
 
+# Friendly names for wired inputs. Sequences use these, so a sequence does
+# not need to know which terminal a switch is on. See docs/wiring.txt.
+#   430-1  magnet plate switch (SW1, bottom of magnet)  -> di1_a
+#   430-2  drop actuator home switch                    -> di1_b
+INPUT_ALIASES = {
+    "magnet_plate_switch": "di1_a",
+    "home_switch": "di1_b",
+}
+
 # extend and retract name a terminal. None means that action does not exist.
+# max_hold_s None means no limit on a timed call (the magnet is held on).
 ACTUATORS = {
     "drop": {"extend": "do1_a", "retract": "do1_b", "max_hold_s": 30.0},
     "pull": {"extend": "do1_c", "retract": "do1_d", "max_hold_s": 30.0},
+    "magnet": {"extend": "do1_e", "retract": None, "max_hold_s": None},
 }
+
+
+def with_input_aliases(inputs: dict[str, int]) -> dict[str, int]:
+    """Return inputs plus one key per alias, so until_input can use either."""
+    merged = dict(inputs)
+    for alias, terminal in INPUT_ALIASES.items():
+        if terminal in inputs:
+            merged[alias] = inputs[terminal]
+    return merged
+
+
+def resolve_input(name: str) -> str:
+    """Map an alias to its terminal name. A terminal name passes through."""
+    return INPUT_ALIASES.get(name, name)
 
 CAL_PATH = Path(__file__).with_name("encoder_cal.json")
 
@@ -152,6 +177,8 @@ SEQUENCES = (
     "drop_test_sequence",
     "drop_sensor_sequence",
     "drop_distance_sequence",
+    "drop_actuator_homing",
+    "drop_cycle_guarded",
 )
 
 
@@ -253,9 +280,10 @@ def _call(action: str, actuators: tuple[str, ...], duration_s: float | None) -> 
         if name not in ACTUATORS:
             raise ValueError(f"unknown actuator {name!r}")
         spec = ACTUATORS[name]
-        if duration_s is not None and duration_s > spec["max_hold_s"]:
+        limit = spec["max_hold_s"]
+        if duration_s is not None and limit is not None and duration_s > limit:
             raise ValueError(
-                f"duration_s {duration_s} exceeds {name} limit {spec['max_hold_s']}"
+                f"duration_s {duration_s} exceeds {name} limit {limit}"
             )
         for column in ("extend", "retract"):
             channel = spec[column]

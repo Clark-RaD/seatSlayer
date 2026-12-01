@@ -16,6 +16,7 @@ from funct import (
     run_loop,
     stop,
     ticks_to_distance,
+    with_input_aliases,
 )
 
 
@@ -27,16 +28,7 @@ class Cli:
 
     def repl(self) -> None:
         """Read until quit, EOF, or Ctrl-C."""
-        print("SeatSlayer")
-        print("extend <actuator> [seconds]")
-        print("retract <actuator> [seconds]")
-        print("stop [actuator]")
-        print("run <cycles> <sequence> [gap]")
-        print("stop_loop")
-        print("reset")
-        print("status")
-        print("enc status | enc zero | enc watch [seconds] | enc move <actuator> <target_ticks> [timeout_s] | enc cal <distance> [unit]")
-        print("quit")
+        print("SeatSlayer  (type help for commands)")
         while True:
             try:
                 line = input("seat> ").strip()
@@ -45,6 +37,22 @@ class Cli:
                 return
             if line and self.handle(line):
                 return
+
+    def _print_help(self) -> None:
+        """Print every command the REPL accepts."""
+        print("extend <actuator> [seconds]")
+        print("retract <actuator> [seconds]")
+        print("stop [actuator]")
+        print("run <cycles> <sequence> [gap]")
+        print("stop_loop")
+        print("reset")
+        print("status")
+        print("inputs")
+        print("enc status | enc zero | enc watch [seconds] | enc move <actuator> <target_ticks> [timeout_s] | enc cal <distance> [unit]")
+        print("home_drop")
+        print("set_input <name> <0|1>   (mock only)")
+        print("help")
+        print("quit")
 
     def handle(self, line: str) -> bool:
         """Run one command. Return True if the console should exit."""
@@ -63,6 +71,15 @@ class Cli:
                 gap = float(args[2]) if len(args) > 2 else 0.0
                 request = run_loop(int(args[0]), args[1], gap_s=gap)
                 self.engine.start_loop(request)
+            elif cmd == "home_drop":
+                answer = input(
+                    "Ready to zero? Caution: drop actuator will raise the plate. (Y/N) "
+                ).strip().lower()
+                if answer != "y":
+                    print("homing cancelled")
+                    return False
+                self.engine.start_loop(run_loop(1, "drop_actuator_homing"))
+                print("homing started")
             elif cmd == "stop_loop":
                 self.engine.request_stop_loop()
             elif cmd == "reset":
@@ -71,6 +88,19 @@ class Cli:
                 print(self.engine.state())
             elif cmd == "enc":
                 self._handle_enc(args)
+            elif cmd in ("help", "?"):
+                self._print_help()
+            elif cmd == "inputs":
+                print(with_input_aliases(self.engine.shm.inputs()))
+            elif cmd == "set_input":
+                if len(args) != 2:
+                    print("usage: set_input <name> <0|1>")
+                    return False
+                if not hasattr(self.engine.shm, "set_input"):
+                    print("set_input is only available with --mock")
+                    return False
+                self.engine.shm.set_input(args[0], int(args[1]))
+                print(f"{args[0]} = {int(args[1])}")
             else:
                 print("unknown command")
         except (IndexError, TypeError, ValueError, RuntimeError) as exc:
