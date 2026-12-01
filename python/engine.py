@@ -14,13 +14,14 @@ import os
 import threading
 import time
 
-from faults import Faults
+from faults import PICK_POS_FLAG_FALSE, Faults
 from funct import (
     OUTPUTS,
     Actuation,
     LoopRequest,
     load_encoder_cal,
     stop,
+    inches_to_ticks,
     ticks_to_distance,
     with_input_aliases,
 )
@@ -52,6 +53,9 @@ class Engine:
             self._io = SharedIO()
         self._sequencer = Sequencer()
         self._faults = Faults()
+        # Saved encoder positions, in ticks, in memory only (lost on restart).
+        # offset_start is the pick position. Zeroing the encoder clears it.
+        self._refs: dict[str, int] = {}
         self._image = [0 for _ in OUTPUTS]
         self._mode = "idle"
         self._hold = None
@@ -158,6 +162,7 @@ class Engine:
         with self._lock:
             if self._faults.any():
                 raise RuntimeError(self._fault_message())
+            self._check_refs(sequence)
             ticks = self._io.encoder_ticks()
             self._sequencer.load(sequence, request.cycles, request.gap_s)
             phase = self._sequencer.start(encoder_ticks=ticks)
@@ -199,7 +204,9 @@ class Engine:
                 encoder_ticks = self._io.encoder_ticks()
 
             if self._mode == "sequence":
-                phase = self._sequencer.tick(now, inputs, encoder_ticks=encoder_ticks)
+                phase = self._sequencer.tick(
+                    now, inputs, encoder_ticks=encoder_ticks, refs=self._refs
+                )
                 if phase is not None:
                     self._apply(phase.call)
                     return
@@ -219,6 +226,44 @@ class Engine:
             self._hold = None
             self._hold_started = None
             self._mode = "idle"
+
+    def _check_refs(self, sequence) -> None:
+        """Refuse a sequence that needs a saved position or calibration it lacks.
+
+        Called with the lock held. A missing pick position is the PDF's
+        pick_pos_flag_false fault.
+        """
+        needed = {p.until_ref for p in sequence.phases if p.until_ref}
+        if not needed:
+            return
+        if any(ref not in self._refs for ref in needed):
+            self._trip(PICK_POS_FLAG_FALSE)
+            raise RuntimeError(self._fault_message())
+        cal = load_encoder_cal()
+        if not cal.calibrated:
+            raise RuntimeError("encoder is not calibrated; run 'enc cal' first")
+        # Raises ValueError here, not in the clock thread, if the unit is unusable.
+        inches_to_ticks(1.0, cal)
+
+    @property
+    def offset_start(self) -> int | None:
+        """The saved pick position in encoder ticks, or None if not set."""
+        return self._refs.get("offset_start")
+
+    def save_offset_start(self) -> int:
+        """Save the current encoder position as offset_start and return it.
+
+        Called by the pick position step once the operator says there is no
+        slack. Not allowed during a sequence or a fault.
+        """
+        with self._lock:
+            if self._faults.any():
+                raise RuntimeError(self._fault_message())
+            if self._mode == "sequence":
+                raise RuntimeError("wait for the running sequence to finish")
+            ticks = self._io.encoder_ticks()
+            self._refs["offset_start"] = ticks
+            return ticks
 
     def _trip(self, code: str) -> None:
         """Raise a fault, force every output off, and block new motion.
@@ -253,6 +298,7 @@ class Engine:
         """Reset software unwrapped ticks and pulse 750-631 hardware zero."""
         with self._lock:
             self._io.encoder_zero()
+            self._refs.clear()  # saved ticks mean nothing after a zero
 
     def encoder_debug(self) -> dict:
         """Return raw 750-631 status, unwrapped ticks, and calibrated distance."""
@@ -296,6 +342,7 @@ class Engine:
                 "mode": self._mode,
                 "image": list(self._image),
                 "faults": [f.as_dict() for f in self._faults.active()],
+                "offset_start": self._refs.get("offset_start"),
                 "encoder": dbg,
                 "sequence": self._sequencer.state(time.monotonic()),
             }

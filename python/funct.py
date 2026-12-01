@@ -144,6 +144,27 @@ def distance_to_ticks(distance: float, cal: EncoderCalibration | None = None) ->
     return round(distance * active.ticks_per_unit)
 
 
+# Calibration units that inches can be converted into.
+_UNITS_PER_INCH = {"in": 1.0, "inch": 1.0, "inches": 1.0, "mm": 25.4, "cm": 2.54}
+
+
+def inches_to_units(inches: float, unit: str) -> float:
+    """Convert inches into the encoder calibration unit (mm, cm or in)."""
+    try:
+        return inches * _UNITS_PER_INCH[unit.strip().lower()]
+    except KeyError:
+        raise ValueError(
+            f"cannot convert inches to calibration unit {unit!r}; "
+            "calibrate with mm, cm or in"
+        ) from None
+
+
+def inches_to_ticks(inches: float, cal: EncoderCalibration | None = None) -> int:
+    """Signed encoder ticks for a move of this many inches (+ = extension)."""
+    active = cal or load_encoder_cal()
+    return distance_to_ticks(inches_to_units(inches, active.unit), active)
+
+
 @dataclass(frozen=True)
 class Actuation:
     """One checked call, ready for the engine to write.
@@ -179,6 +200,7 @@ SEQUENCES = (
     "drop_distance_sequence",
     "drop_actuator_homing",
     "drop_cycle_guarded",
+    "drop_pick_approach",
 )
 
 

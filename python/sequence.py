@@ -17,7 +17,8 @@ EXTEND_S = 1.0
 OFF_DELAY_S = 1.0
 RETRACT_S = 1.0
 EXTEND_TIMEOUT_S = 30.0  # drop_cycle_guarded: SW1 must close within this
-RETRACT_TIMEOUT_S = 15.0
+RETRACT_TIMEOUT_S = 15.0  # drop_cycle_guarded: the lift must finish within this
+RELEASE_LIFT_IN = 1.5  # drop_cycle_guarded: lift this far above offset_start
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,12 @@ class Phase:
     until_s without another end condition is a fault, not a normal finish.
     The sequencer stops and the engine raises the fault.
 
+    until_ref names a saved position (the engine holds it, such as
+    "offset_start" from the pick position step). The phase ends when the
+    encoder reaches that position plus until_ref_offset_in inches. Positive
+    is the extend direction, so a negative offset is toward the top. The
+    engine will not start a sequence whose reference has not been saved.
+
     until_ticks ends the phase when raw unwrapped 750-631 ticks reach
     target (or relative delta when distance_mode is "rel"), independent of
     calibration. until_s still acts as the hard safety timeout.
@@ -56,6 +63,8 @@ class Phase:
     until_ticks: int | None = None
     distance_mode: str = "abs"
     fault_on_timeout: str | None = None
+    until_ref: str | None = None
+    until_ref_offset_in: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -175,13 +184,15 @@ def drop_cycle_guarded() -> Sequence:
     1.b stops drop.
     1.c energizes the magnet and lets it settle. The magnet stays on
         because later phases do not name it.
-    1.d retracts drop until the home switch closes. If it has not closed
-        within RETRACT_TIMEOUT_S the sequence faults and every output is
-        forced off, which also releases the magnet.
-    1.e clears everything, which also drops the magnet.
+    1.d retracts drop until the encoder is RELEASE_LIFT_IN above
+        offset_start (the saved pick position). If it gets there late, past
+        RETRACT_TIMEOUT_S, the sequence faults and every output is forced
+        off, which also releases the magnet.
+    1.e clears everything, which drops the magnet and the weight.
 
-    Not enforced yet: the zero/pick flags, the offset_start +/- 10 % window,
-    the 1.5 inch release check, and the fault monitor.
+    Needs offset_start (see pick_pos in the CLI) and a calibrated encoder.
+    Not enforced yet: the zero flag, the offset_start +/- 10 % window at
+    SW1, the SW1-open release check, and the global bounds monitor.
     """
     phases = (
         Phase("1.a", "extend_to_plate", extend("drop"),
@@ -190,13 +201,33 @@ def drop_cycle_guarded() -> Sequence:
               fault_on_timeout=MAGNET_PLATE_TIMEOUT),
         Phase("1.b", "stop_drop", stop("drop"), until_s=0.2),
         Phase("1.c", "energize_magnet", extend("magnet"), until_s=0.5),
-        Phase("1.d", "retract_home", retract("drop"), 
-        until_s=RETRACT_TIMEOUT_S,
-        until_input="home_switch", until_value=1,
-        fault_on_timeout=DROP_RETRACT_TIMEOUT),
+                Phase("1.d", "retract_to_release", retract("drop"),
+              until_s=RETRACT_TIMEOUT_S,
+              until_ref="offset_start", until_ref_offset_in=-RELEASE_LIFT_IN,
+              fault_on_timeout=DROP_RETRACT_TIMEOUT),
         Phase("1.e", "clear", stop(), until_s=0.1),
     )
     return Sequence("drop_cycle_guarded", phases)
+
+
+def drop_pick_approach() -> Sequence:
+    """Find the plate for the pick position step, and hold it with the magnet.
+
+    1.a extends drop until the magnet plate switch (SW1) closes, with the
+        same 30 s fault as drop_cycle_guarded.
+    1.b stops drop.
+    1.c energizes the magnet. It stays on after the sequence ends, so the
+        operator can jog up and save offset_start (pick_pos in the CLI).
+    """
+    phases = (
+        Phase("1.a", "extend_to_plate", extend("drop"),
+              until_s=EXTEND_TIMEOUT_S,
+              until_input="magnet_plate_switch", until_value=1,
+              fault_on_timeout=MAGNET_PLATE_TIMEOUT),
+        Phase("1.b", "stop_drop", stop("drop"), until_s=0.2),
+        Phase("1.c", "energize_magnet", extend("magnet"), until_s=0.5),
+    )
+    return Sequence("drop_pick_approach", phases)
 
 
 SEQUENCES = {
@@ -205,6 +236,7 @@ SEQUENCES = {
     "drop_distance_sequence": drop_distance_sequence,
     "drop_actuator_homing": drop_actuator_homing,
     "drop_cycle_guarded": drop_cycle_guarded,
+    "drop_pick_approach": drop_pick_approach,
 }
 
 

@@ -10,7 +10,7 @@ calibrated encoder distance later.
 from __future__ import annotations
 
 import time
-from funct import load_encoder_cal, ticks_to_distance
+from funct import inches_to_ticks, load_encoder_cal, ticks_to_distance
 from sequence import Phase, Sequence
 
 
@@ -91,6 +91,7 @@ class Sequencer:
         now: float | None = None,
         inputs: dict[str, int] | None = None,
         encoder_ticks: int | None = None,
+        refs: dict[str, int] | None = None,
     ) -> Phase | None:
         """Advance the sequence if the current phase is done.
 
@@ -120,7 +121,7 @@ class Sequencer:
             return self._sequence.phases[0]
 
         phase = self._sequence.phases[self._index]
-        if not self._phase_done(phase, now, inputs or {}, encoder_ticks):
+        if not self._phase_done(phase, now, inputs or {}, encoder_ticks, refs or {}):
             return phase
 
         if self._fault is not None:
@@ -156,6 +157,7 @@ class Sequencer:
         now: float,
         inputs: dict[str, int],
         encoder_ticks: int | None = None,
+        refs: dict[str, int] | None = None,
     ) -> bool:
         """True when this phase's end condition is met.
 
@@ -190,6 +192,14 @@ class Sequencer:
                 if phase.until_distance >= start_dist and curr_dist >= phase.until_distance:
                     return True
                 if phase.until_distance < start_dist and curr_dist <= phase.until_distance:
+                    return True
+
+        if phase.until_ref is not None and encoder_ticks is not None:
+            base = (refs or {}).get(phase.until_ref)
+            if base is not None:
+                target = base + inches_to_ticks(phase.until_ref_offset_in)
+                start_ticks = self._phase_start_ticks if self._phase_start_ticks is not None else encoder_ticks
+                if _reached(target, start_ticks, encoder_ticks):
                     return True
 
         started = self._phase_started if self._phase_started is not None else now
@@ -271,3 +281,14 @@ class Sequencer:
             "current_n": self._current_n,
             "cycles": self._cycles,
         }
+
+
+def _reached(target: int, start: int, current: int) -> bool:
+    """True once current has reached target, travelling from start.
+
+    Works in either encoder direction: if the target is above the start,
+    the move ends when current is at or above it, and the reverse.
+    """
+    if target >= start:
+        return current >= target
+    return current <= target

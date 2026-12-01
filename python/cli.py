@@ -20,6 +20,10 @@ from funct import (
 )
 
 
+# How long one pick position jog retracts the drop actuator, in seconds.
+PICK_JOG_S = 0.2
+
+
 class Cli:
     """Read lines and call the public functions."""
 
@@ -51,6 +55,7 @@ class Cli:
         print("faults | faults reset | faults log [count]")
         print("enc status | enc zero | enc watch [seconds] | enc move <actuator> <target_ticks> [timeout_s] | enc cal <distance> [unit]")
         print("home_drop")
+        print("pick_pos")
         print("set_input <name> <0|1>   (mock only)")
         print("help")
         print("quit")
@@ -91,6 +96,8 @@ class Cli:
                 self._handle_enc(args)
             elif cmd in ("help", "?"):
                 self._print_help()
+            elif cmd == "pick_pos":
+                self._pick_position()
             elif cmd == "faults":
                 self._handle_faults(args)
             elif cmd == "inputs":
@@ -109,6 +116,61 @@ class Cli:
         except (IndexError, TypeError, ValueError, RuntimeError) as exc:
             print(f"error: {exc}")
         return False
+
+    def _pick_position(self) -> None:
+        """Set offset_start (Drop Cycle Guarded.pdf, Pick position lane).
+
+        Lowers the drop actuator until SW1 closes, stops, and energizes the
+        magnet. The operator then jogs up in small steps until the bag has no
+        slack, and saves that encoder position as offset_start.
+        """
+        answer = input(
+            "Ready to calibrate pick position? Caution: drop actuator will "
+            "lower to pick the plate. (Y/N) "
+        ).strip().lower()
+        if answer != "y":
+            print("pick position cancelled")
+            return
+
+        self.engine.start_loop(run_loop(1, "drop_pick_approach"))
+        print("lowering to the plate...")
+        try:
+            while self.engine.state()["mode"] == "sequence":
+                time.sleep(0.1)
+        except KeyboardInterrupt:
+            self.engine.request_stop_loop()
+            self.engine.actuate(stop())
+            print()
+            print("aborted")
+            return
+        if self.engine.state()["mode"] == "fault":
+            self._handle_faults([])
+            return
+
+        print("plate found and magnet on.")
+        print("j = jog up a small amount | s = no slack, save position | q = abort")
+        while True:
+            try:
+                choice = input("pick> ").strip().lower()
+            except (EOFError, KeyboardInterrupt):
+                choice = "q"
+            if choice == "j":
+                self.engine.actuate(retract("drop", duration_s=PICK_JOG_S))
+                time.sleep(PICK_JOG_S + 0.1)
+                print(f"  ticks={self.engine.shm.encoder_ticks()}")
+            elif choice == "s":
+                ticks = self.engine.save_offset_start()
+                self.engine.actuate(stop())
+                cal = load_encoder_cal()
+                dist = ticks_to_distance(ticks, cal)
+                print(f"offset_start saved: {ticks} ticks ({dist:.2f} {cal.unit}). Magnet off.")
+                return
+            elif choice == "q":
+                self.engine.actuate(stop())
+                print("pick position aborted, offset_start not changed")
+                return
+            else:
+                print("j, s, or q")
 
     def _handle_faults(self, args: list[str]) -> None:
         """Show active faults, clear them, or show the fault log."""
@@ -145,6 +207,7 @@ class Cli:
         shm = self._get_shm()
 
         if sub == "zero":
+            had_pick = getattr(self.engine, "offset_start", None) is not None
             if hasattr(self.engine, "encoder_zero"):
                 self.engine.encoder_zero()
             else:
@@ -152,6 +215,8 @@ class Cli:
                 time.sleep(0.01)
                 shm.encoder_clear_ctrl()
             print("encoder zeroed (ticks=0, distance=0.0)")
+            if had_pick:
+                print("offset_start cleared; run pick_pos again")
 
         elif sub == "watch":
             duration = float(args[1]) if len(args) > 1 else 5.0
