@@ -23,10 +23,14 @@ LOG_PATH = Path(__file__).with_name("fault_log.jsonl")
 
 # Fault codes. Add new ones here with a message, then raise them by code.
 MAGNET_PLATE_TIMEOUT = "magnet_plate_switch_timeout"
+DROP_RETRACT_TIMEOUT = "drop_retract_timeout"
 
 FAULT_TEXT = {
     MAGNET_PLATE_TIMEOUT: (
         "magnet plate switch (SW1) did not close before the extend timeout"
+    ),
+    DROP_RETRACT_TIMEOUT: (
+        "drop actuator did not reach the home switch before the retract timeout"
     ),
 }
 

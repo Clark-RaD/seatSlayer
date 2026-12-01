@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from faults import MAGNET_PLATE_TIMEOUT
+from faults import MAGNET_PLATE_TIMEOUT, DROP_RETRACT_TIMEOUT
 from funct import Actuation, extend, retract, stop
 
 # Phase times for this sequence. Change these here, not in run_loop().
@@ -17,6 +17,7 @@ EXTEND_S = 1.0
 OFF_DELAY_S = 1.0
 RETRACT_S = 1.0
 EXTEND_TIMEOUT_S = 30.0  # drop_cycle_guarded: SW1 must close within this
+RETRACT_TIMEOUT_S = 15.0
 
 
 @dataclass(frozen=True)
@@ -174,7 +175,9 @@ def drop_cycle_guarded() -> Sequence:
     1.b stops drop.
     1.c energizes the magnet and lets it settle. The magnet stays on
         because later phases do not name it.
-    1.d retracts drop until the home switch closes.
+    1.d retracts drop until the home switch closes. If it has not closed
+        within RETRACT_TIMEOUT_S the sequence faults and every output is
+        forced off, which also releases the magnet.
     1.e clears everything, which also drops the magnet.
 
     Not enforced yet: the zero/pick flags, the offset_start +/- 10 % window,
@@ -187,9 +190,10 @@ def drop_cycle_guarded() -> Sequence:
               fault_on_timeout=MAGNET_PLATE_TIMEOUT),
         Phase("1.b", "stop_drop", stop("drop"), until_s=0.2),
         Phase("1.c", "energize_magnet", extend("magnet"), until_s=0.5),
-        Phase("1.d", "retract_home", retract("drop"),
-              until_s=15.0,
-              until_input="home_switch", until_value=1),
+        Phase("1.d", "retract_home", retract("drop"), 
+        until_s=RETRACT_TIMEOUT_S,
+        until_input="home_switch", until_value=1,
+        fault_on_timeout=DROP_RETRACT_TIMEOUT),
         Phase("1.e", "clear", stop(), until_s=0.1),
     )
     return Sequence("drop_cycle_guarded", phases)
