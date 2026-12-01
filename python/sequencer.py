@@ -210,6 +210,15 @@ class Sequencer:
         return False
 
 
+    def abort(self) -> None:
+        """End the run now, whatever phase it is in. The engine forces outputs off."""
+        self._running = False
+        self._in_gap = False
+        self._phase_started = None
+        self._phase_start_ticks = None
+        self._fault = None
+
+
     def take_fault(self) -> str | None:
         """Return the fault code from a faulted run, once, then forget it."""
         code, self._fault = self._fault, None

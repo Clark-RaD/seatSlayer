@@ -29,6 +29,7 @@ class Cli:
 
     def __init__(self, engine: Engine) -> None:
         self.engine = engine
+        self._pick_active = False
 
     def repl(self) -> None:
         """Read until quit, EOF, or Ctrl-C."""
@@ -55,7 +56,8 @@ class Cli:
         print("faults | faults reset | faults log [count]")
         print("enc status | enc zero | enc watch [seconds] | enc move <actuator> <target_ticks> [timeout_s] | enc cal <distance> [unit]")
         print("home_drop")
-        print("pick_pos")
+        print("pick_pos | pick_jog | pick_save | pick_abort")
+        print("abort   (stop everything now, even in a sequence)")
         print("set_input <name> <0|1>   (mock only)")
         print("help")
         print("quit")
@@ -98,6 +100,12 @@ class Cli:
                 self._print_help()
             elif cmd == "pick_pos":
                 self._pick_position()
+            elif cmd == "pick_jog":
+                self._pick_jog()
+            elif cmd == "pick_save":
+                self._pick_save()
+            elif cmd in ("pick_abort", "abort"):
+                self._pick_abort()
             elif cmd == "faults":
                 self._handle_faults(args)
             elif cmd == "inputs":
@@ -118,11 +126,14 @@ class Cli:
         return False
 
     def _pick_position(self) -> None:
-        """Set offset_start (Drop Cycle Guarded.pdf, Pick position lane).
+        """Start the pick position step (Drop Cycle Guarded.pdf, Pick position lane).
 
         Lowers the drop actuator until SW1 closes, stops, and energizes the
-        magnet. The operator then jogs up in small steps until the bag has no
-        slack, and saves that encoder position as offset_start.
+        magnet. This returns at once, so status, set_input, faults and the
+        rest keep working while it lowers. Then:
+          pick_jog    jog up a small amount (repeat until the bag has no slack)
+          pick_save   no slack: save the position as offset_start
+          pick_abort  stop and leave offset_start as it was
         """
         answer = input(
             "Ready to calibrate pick position? Caution: drop actuator will "
@@ -131,46 +142,50 @@ class Cli:
         if answer != "y":
             print("pick position cancelled")
             return
-
         self.engine.start_loop(run_loop(1, "drop_pick_approach"))
-        print("lowering to the plate...")
-        try:
-            while self.engine.state()["mode"] == "sequence":
-                time.sleep(0.1)
-        except KeyboardInterrupt:
-            self.engine.request_stop_loop()
-            self.engine.actuate(stop())
-            print()
-            print("aborted")
-            return
-        if self.engine.state()["mode"] == "fault":
-            self._handle_faults([])
-            return
+        self._pick_active = True
+        print("lowering to the plate. Use status to watch; when the magnet is on:")
+        print("  pick_jog | pick_save | pick_abort   (abort = stop everything now)")
 
-        print("plate found and magnet on.")
-        print("j = jog up a small amount | s = no slack, save position | q = abort")
-        while True:
-            try:
-                choice = input("pick> ").strip().lower()
-            except (EOFError, KeyboardInterrupt):
-                choice = "q"
-            if choice == "j":
-                self.engine.actuate(retract("drop", duration_s=PICK_JOG_S))
-                time.sleep(PICK_JOG_S + 0.1)
-                print(f"  ticks={self.engine.shm.encoder_ticks()}")
-            elif choice == "s":
-                ticks = self.engine.save_offset_start()
-                self.engine.actuate(stop())
-                cal = load_encoder_cal()
-                dist = ticks_to_distance(ticks, cal)
-                print(f"offset_start saved: {ticks} ticks ({dist:.2f} {cal.unit}). Magnet off.")
-                return
-            elif choice == "q":
-                self.engine.actuate(stop())
-                print("pick position aborted, offset_start not changed")
-                return
-            else:
-                print("j, s, or q")
+    def _pick_ready(self) -> bool:
+        """True when the plate is found and the pick step can jog or save."""
+        if not self._pick_active:
+            print("no pick position in progress; run pick_pos first")
+            return False
+        mode = self.engine.state()["mode"]
+        if mode == "sequence":
+            print("still lowering to the plate (SW1 has not closed yet)")
+            return False
+        if mode == "fault":
+            self._pick_active = False
+            self._handle_faults([])
+            return False
+        return True
+
+    def _pick_jog(self) -> None:
+        if not self._pick_ready():
+            return
+        self.engine.actuate(retract("drop", duration_s=PICK_JOG_S))
+        time.sleep(PICK_JOG_S + 0.1)
+        print(f"  ticks={self.engine.shm.encoder_ticks()}")
+
+    def _pick_save(self) -> None:
+        if not self._pick_ready():
+            return
+        ticks = self.engine.save_offset_start()
+        self.engine.actuate(stop())
+        self._pick_active = False
+        cal = load_encoder_cal()
+        dist = ticks_to_distance(ticks, cal)
+        print(f"offset_start saved: {ticks} ticks ({dist:.2f} {cal.unit}). Magnet off.")
+
+    def _pick_abort(self) -> None:
+        self.engine.abort()
+        if self._pick_active:
+            print("pick position aborted, offset_start not changed")
+        else:
+            print("stopped")
+        self._pick_active = False
 
     def _handle_faults(self, args: list[str]) -> None:
         """Show active faults, clear them, or show the fault log."""

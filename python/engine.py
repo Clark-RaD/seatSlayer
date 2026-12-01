@@ -227,6 +227,21 @@ class Engine:
             self._hold_started = None
             self._mode = "idle"
 
+    def abort(self) -> None:
+        """Stop everything now: end any running sequence and force outputs off.
+
+        This is the way out of a sequence in progress. actuate() refuses a
+        manual command during a sequence, and request_stop_loop() only lets
+        the current cycle finish.
+        """
+        with self._lock:
+            self._sequencer.abort()
+            self._apply(stop())
+            self._hold = None
+            self._hold_started = None
+            if self._mode != "fault":
+                self._mode = "idle"
+
     def _check_refs(self, sequence) -> None:
         """Refuse a sequence that needs a saved position or calibration it lacks.
 
