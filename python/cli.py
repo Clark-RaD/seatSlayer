@@ -48,6 +48,7 @@ class Cli:
         print("reset")
         print("status")
         print("inputs")
+        print("faults | faults reset | faults log [count]")
         print("enc status | enc zero | enc watch [seconds] | enc move <actuator> <target_ticks> [timeout_s] | enc cal <distance> [unit]")
         print("home_drop")
         print("set_input <name> <0|1>   (mock only)")
@@ -90,6 +91,8 @@ class Cli:
                 self._handle_enc(args)
             elif cmd in ("help", "?"):
                 self._print_help()
+            elif cmd == "faults":
+                self._handle_faults(args)
             elif cmd == "inputs":
                 print(with_input_aliases(self.engine.shm.inputs()))
             elif cmd == "set_input":
@@ -106,6 +109,31 @@ class Cli:
         except (IndexError, TypeError, ValueError, RuntimeError) as exc:
             print(f"error: {exc}")
         return False
+
+    def _handle_faults(self, args: list[str]) -> None:
+        """Show active faults, clear them, or show the fault log."""
+        faults = self.engine.faults
+        if not args:
+            active = faults.active()
+            if not active:
+                print("no active faults")
+            for fault in active:
+                print(f"FAULT {fault.code}: {fault.message} (since {fault.as_dict()['raised_at']})")
+        elif args[0] == "reset":
+            cleared = self.engine.reset_faults()
+            if not cleared:
+                print("no active faults to reset")
+            for fault in cleared:
+                print(f"cleared {fault.code}")
+        elif args[0] == "log":
+            count = int(args[1]) if len(args) > 1 else 20
+            entries = faults.history(count)
+            if not entries:
+                print("fault log is empty")
+            for entry in entries:
+                print(f"{entry['time']}  {entry['event']:7s} {entry['code']}")
+        else:
+            raise ValueError("usage: faults | faults reset | faults log [count]")
 
     def _handle_enc(self, args: list[str]) -> None:
         """Handle 750-631 encoder diagnostics, raw tick moves, and calibration."""

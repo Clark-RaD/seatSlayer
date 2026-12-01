@@ -33,6 +33,7 @@ class Sequencer:
         self._in_gap = False
         self._phase_started: float | None = None
         self._phase_start_ticks: int | None = None
+        self._fault: str | None = None
 
 
     def load(self, sequence: Sequence, cycles: int, gap_s: float = 0.0) -> None:
@@ -57,6 +58,7 @@ class Sequencer:
         self._phase_started = None
         self._phase_start_ticks = None
         self._stop_requested = False
+        self._fault = None
 
 
     def start(self, now: float | None = None, encoder_ticks: int = 0) -> Phase:
@@ -121,6 +123,14 @@ class Sequencer:
         if not self._phase_done(phase, now, inputs or {}, encoder_ticks):
             return phase
 
+        if self._fault is not None:
+            # The phase timed out and its fault_on_timeout is set. Stop the
+            # run. The engine collects the code with take_fault().
+            self._running = False
+            self._phase_started = None
+            self._phase_start_ticks = None
+            return None
+
         self._index += 1
         self._phase_started = now
         self._phase_start_ticks = encoder_ticks
@@ -183,7 +193,17 @@ class Sequencer:
                     return True
 
         started = self._phase_started if self._phase_started is not None else now
-        return now - started >= phase.until_s
+        if now - started >= phase.until_s:
+            if phase.fault_on_timeout is not None:
+                self._fault = phase.fault_on_timeout
+            return True
+        return False
+
+
+    def take_fault(self) -> str | None:
+        """Return the fault code from a faulted run, once, then forget it."""
+        code, self._fault = self._fault, None
+        return code
 
 
     def request_stop(self) -> bool:

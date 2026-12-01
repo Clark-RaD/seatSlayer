@@ -10,6 +10,9 @@ __pycache__/
 *.pyc
 *.pyo
 
+# Fault record written at runtime
+python/fault_log.jsonl
+
 # Editor / OS
 *.swp
 .DS_Store

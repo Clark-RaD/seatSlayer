@@ -14,6 +14,7 @@ import os
 import threading
 import time
 
+from faults import Faults
 from funct import (
     OUTPUTS,
     Actuation,
@@ -50,6 +51,7 @@ class Engine:
         else:
             self._io = SharedIO()
         self._sequencer = Sequencer()
+        self._faults = Faults()
         self._image = [0 for _ in OUTPUTS]
         self._mode = "idle"
         self._hold = None
@@ -62,6 +64,11 @@ class Engine:
     def shm(self):
         """Expose SharedIO view for CLI/GUI encoder diagnostics."""
         return self._io
+
+    @property
+    def faults(self) -> Faults:
+        """Active faults and the fault log, for CLI/GUI display."""
+        return self._faults
 
     def start(self) -> None:
         """Start the clock thread. A second call does nothing."""
@@ -124,6 +131,12 @@ class Engine:
         if not isinstance(call, Actuation):
             raise TypeError("actuate expects an Actuation from funct.py")
         with self._lock:
+            if self._faults.any():
+                # Only stop is allowed while a fault is active.
+                if call.action != "stop":
+                    raise RuntimeError(self._fault_message())
+                self._apply(call)
+                return call
             if self._mode == "sequence":
                 raise RuntimeError("stop the sequence before a manual command")
             self._mode = "manual"
@@ -143,6 +156,8 @@ class Engine:
         """
         sequence = get_sequence(request.sequence)
         with self._lock:
+            if self._faults.any():
+                raise RuntimeError(self._fault_message())
             ticks = self._io.encoder_ticks()
             self._sequencer.load(sequence, request.cycles, request.gap_s)
             phase = self._sequencer.start(encoder_ticks=ticks)
@@ -187,6 +202,10 @@ class Engine:
                 phase = self._sequencer.tick(now, inputs, encoder_ticks=encoder_ticks)
                 if phase is not None:
                     self._apply(phase.call)
+                    return
+                code = self._sequencer.take_fault()
+                if code is not None:
+                    self._trip(code)
                 elif not self._sequencer.state(now)["running"]:
                     self._mode = "idle"
                 return
@@ -200,6 +219,35 @@ class Engine:
             self._hold = None
             self._hold_started = None
             self._mode = "idle"
+
+    def _trip(self, code: str) -> None:
+        """Raise a fault, force every output off, and block new motion.
+
+        Called with the lock held. The mode becomes "fault" until
+        reset_faults() clears it.
+        """
+        self._faults.raise_fault(code)
+        self._apply(stop())
+        self._hold = None
+        self._hold_started = None
+        self._mode = "fault"
+
+    def _fault_message(self) -> str:
+        codes = ", ".join(f.code for f in self._faults.active())
+        return f"fault active ({codes}); run 'faults reset' after fixing it"
+
+    def reset_faults(self) -> list:
+        """Clear every active fault and return the engine to idle.
+
+        Outputs stay off. The cleared faults are returned so the caller can
+        report them. The log keeps the record. Fix the cause first: a
+        sequence that faults again will raise the same fault again.
+        """
+        with self._lock:
+            cleared = self._faults.clear()
+            if self._mode == "fault":
+                self._mode = "idle"
+            return cleared
 
     def encoder_zero(self) -> None:
         """Reset software unwrapped ticks and pulse 750-631 hardware zero."""
@@ -247,6 +295,7 @@ class Engine:
             return {
                 "mode": self._mode,
                 "image": list(self._image),
+                "faults": [f.as_dict() for f in self._faults.active()],
                 "encoder": dbg,
                 "sequence": self._sequencer.state(time.monotonic()),
             }

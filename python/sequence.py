@@ -9,12 +9,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from faults import MAGNET_PLATE_TIMEOUT
 from funct import Actuation, extend, retract, stop
 
 # Phase times for this sequence. Change these here, not in run_loop().
 EXTEND_S = 1.0
 OFF_DELAY_S = 1.0
 RETRACT_S = 1.0
+EXTEND_TIMEOUT_S = 30.0  # drop_cycle_guarded: SW1 must close within this
 
 
 @dataclass(frozen=True)
@@ -34,6 +36,10 @@ class Phase:
     reaches target position (or relative travel when distance_mode is
     "rel").
 
+    fault_on_timeout is a fault code from faults.py. When set, reaching
+    until_s without another end condition is a fault, not a normal finish.
+    The sequencer stops and the engine raises the fault.
+
     until_ticks ends the phase when raw unwrapped 750-631 ticks reach
     target (or relative delta when distance_mode is "rel"), independent of
     calibration. until_s still acts as the hard safety timeout.
@@ -48,6 +54,7 @@ class Phase:
     until_distance: float | None = None
     until_ticks: int | None = None
     distance_mode: str = "abs"
+    fault_on_timeout: str | None = None
 
 
 @dataclass(frozen=True)
@@ -160,8 +167,10 @@ def drop_actuator_homing() -> Sequence:
 def drop_cycle_guarded() -> Sequence:
     """One guarded drop cycle (WORK IN PROGRESS, see Drop Cycle Guarded.pdf).
 
-    1.a extends drop until the magnet plate switch closes, or until the
-        placeholder travel is reached (until_s is the hard timeout).
+    1.a extends drop until the magnet plate switch (SW1) closes. If it
+        has not closed in 30 s the sequence faults and every output is
+        forced off. Nothing else ends this phase, so the magnet can never
+        energize without SW1.
     1.b stops drop.
     1.c energizes the magnet and lets it settle. The magnet stays on
         because later phases do not name it.
@@ -173,9 +182,9 @@ def drop_cycle_guarded() -> Sequence:
     """
     phases = (
         Phase("1.a", "extend_to_plate", extend("drop"),
-              until_s=15.0,
+              until_s=EXTEND_TIMEOUT_S,
               until_input="magnet_plate_switch", until_value=1,
-              until_ticks=2000, distance_mode="rel"),   # placeholder travel
+              fault_on_timeout=MAGNET_PLATE_TIMEOUT),
         Phase("1.b", "stop_drop", stop("drop"), until_s=0.2),
         Phase("1.c", "energize_magnet", extend("magnet"), until_s=0.5),
         Phase("1.d", "retract_home", retract("drop"),
