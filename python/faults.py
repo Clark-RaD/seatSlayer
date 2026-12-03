@@ -25,6 +25,7 @@ LOG_PATH = Path(__file__).with_name("fault_log.jsonl")
 MAGNET_PLATE_TIMEOUT = "magnet_plate_switch_timeout"
 DROP_RETRACT_TIMEOUT = "drop_retract_timeout"  # ACT1_retract_timeout in the PDF
 PICK_POS_FLAG_FALSE = "pick_pos_flag_false"
+ZERO_POS_FLAG_FALSE = "zero_pos_flag_false"
 DROP_HOME_TIMEOUT = "drop_home_timeout"
 
 FAULT_TEXT = {
@@ -36,6 +37,9 @@ FAULT_TEXT = {
     ),
     PICK_POS_FLAG_FALSE: (
         "pick position (offset_start) is not set; run pick_pos before the cycle"
+    ),
+    ZERO_POS_FLAG_FALSE: (
+        "drop actuator is not homed (zero_pos_flag is FALSE); run home_drop before the cycle"
     ),
     DROP_HOME_TIMEOUT: (
         "drop actuator did not reach the home switch before the return-home timeout"

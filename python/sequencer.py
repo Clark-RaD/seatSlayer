@@ -219,6 +219,18 @@ class Sequencer:
         self._fault = None
 
 
+    def uncount(self) -> None:
+        """Take back the cycle that just finished.
+
+        Setup sequences (homing, the pick approach, the return home) are one
+        phase list each, so each would count as a completed cycle and make a
+        later run of drop_cycle_guarded stop early. The engine calls this
+        when one of them finishes.
+        """
+        if self._current_n > 0:
+            self._current_n -= 1
+
+
     def take_fault(self) -> str | None:
         """Return the fault code from a faulted run, once, then forget it."""
         code, self._fault = self._fault, None

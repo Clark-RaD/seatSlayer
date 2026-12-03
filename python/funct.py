@@ -36,14 +36,16 @@ INPUTS = (
 INPUT_ALIASES = {
     "magnet_plate_switch": "di1_a",
     "home_switch": "di1_b",
+    # Names used on the python-refactor branch. Same terminals.
+    "weight_bag_plate_switch": "di1_a",
+    "drop_actuator_home_switch": "di1_b",
 }
 
 # extend and retract name a terminal. None means that action does not exist.
 # max_hold_s None means no limit on a timed call (the magnet is held on).
 ACTUATORS = {
     "drop": {"extend": "do1_a", "retract": "do1_b", "max_hold_s": 30.0},
-    "pull": {"extend": "do1_c", "retract": "do1_d", "max_hold_s": 30.0},
-    "magnet": {"extend": "do1_e", "retract": None, "max_hold_s": None},
+    "magnet": {"extend": "do1_c", "retract": None, "max_hold_s": None},
 }
 
 

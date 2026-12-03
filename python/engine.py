@@ -14,12 +14,15 @@ import os
 import threading
 import time
 
-from faults import PICK_POS_FLAG_FALSE, Faults
+from faults import PICK_POS_FLAG_FALSE, ZERO_POS_FLAG_FALSE, Faults
 from funct import (
+    ACTUATORS,
     OUTPUTS,
     Actuation,
     LoopRequest,
     load_encoder_cal,
+    retract,
+    run_loop,
     stop,
     inches_to_ticks,
     ticks_to_distance,
@@ -31,6 +34,22 @@ from sequencer import Sequencer
 from wago_shm import SharedIO
 
 TICK_S = 0.02
+
+# One pick position jog moves the drop actuator up this far, in inches, and
+# gives up (stops) after PICK_JOG_TIMEOUT_S if the encoder has not moved.
+PICK_JOG_IN = 0.1
+PICK_JOG_TIMEOUT_S = 5.0
+
+# Drop Cycle Guarded.pdf: a fault sets zero_pos_flag and pick_pos_flag FALSE,
+# so the operator must home and set the pick position again after a fault.
+# Set this False to keep the calibration through a fault.
+FAULT_INVALIDATES_CALIBRATION = True
+
+# These sequences refuse to start until the drop actuator has been homed.
+_NEEDS_ZERO = ("drop_pick_approach", "drop_cycle_guarded")
+
+# Setup sequences. They do not count as completed drop cycles.
+_SETUP_SEQUENCES = ("drop_actuator_homing", "drop_pick_approach", "drop_return_home")
 
 
 class Engine:
@@ -56,6 +75,13 @@ class Engine:
         # Saved encoder positions, in ticks, in memory only (lost on restart).
         # offset_start is the pick position. Zeroing the encoder clears it.
         self._refs: dict[str, int] = {}
+        # zero_pos_flag: set when homing finishes. Cleared by a fault (see
+        # FAULT_INVALIDATES_CALIBRATION) and by any encoder zero that is not homing.
+        self._zero_pos_flag = False
+        self._active_sequence: str | None = None
+        # pick_stage: idle, lowering, ready (jog and save), returning.
+        self._pick_stage = "idle"
+        self._step: dict | None = None  # a distance-limited jog in progress
         self._image = [0 for _ in OUTPUTS]
         self._mode = "idle"
         self._hold = None
@@ -146,6 +172,7 @@ class Engine:
             self._mode = "manual"
             self._hold = call
             self._hold_started = time.monotonic()
+            self._step = None
             self._apply(call)
             return call
 
@@ -162,12 +189,19 @@ class Engine:
         with self._lock:
             if self._faults.any():
                 raise RuntimeError(self._fault_message())
+            self._check_zero(request.sequence)
             self._check_refs(sequence)
             ticks = self._io.encoder_ticks()
             self._sequencer.load(sequence, request.cycles, request.gap_s)
             phase = self._sequencer.start(encoder_ticks=ticks)
             self._mode = "sequence"
             self._hold = None
+            self._step = None
+            self._active_sequence = request.sequence
+            if request.sequence == "drop_pick_approach":
+                self._pick_stage = "lowering"
+            elif request.sequence == "drop_return_home":
+                self._pick_stage = "returning"
             self._apply(phase.call)
 
     def tick(
@@ -215,17 +249,47 @@ class Engine:
                     self._trip(code)
                 elif not self._sequencer.state(now)["running"]:
                     self._mode = "idle"
+                    self._sequence_finished()
                 return
             hold = self._hold
-            if self._mode != "manual" or hold is None or hold.duration_s is None:
+            if self._mode != "manual" or hold is None:
                 return
-            if self._hold_started is None or now - self._hold_started < hold.duration_s:
+            step = self._step
+            step_done = step is not None and _reached(
+                step["target"], step["start"], encoder_ticks
+            )
+            timed_out = (
+                hold.duration_s is not None
+                and self._hold_started is not None
+                and now - self._hold_started >= hold.duration_s
+            )
+            if not (step_done or timed_out):
                 return
             cleared = tuple(0 if value is not None else None for value in hold.bits)
             self._apply(Actuation("stop", hold.actuators, None, cleared))
             self._hold = None
             self._hold_started = None
+            self._step = None
             self._mode = "idle"
+
+    def _sequence_finished(self) -> None:
+        """A sequence ended without a fault. Called with the lock held.
+
+        Homing zeroes the encoder and sets zero_pos_flag. The pick approach
+        leaves the pick step ready for jogs. The return home ends the pick
+        step.
+        """
+        name, self._active_sequence = self._active_sequence, None
+        if name in _SETUP_SEQUENCES:
+            self._sequencer.uncount()
+        if name == "drop_actuator_homing":
+            self._io.encoder_zero()
+            self._refs.clear()  # saved ticks mean nothing after a zero
+            self._zero_pos_flag = True
+        elif name == "drop_pick_approach":
+            self._pick_stage = "ready"
+        elif name == "drop_return_home":
+            self._pick_stage = "idle"
 
     def abort(self) -> None:
         """Stop everything now: end any running sequence and force outputs off.
@@ -239,8 +303,90 @@ class Engine:
             self._apply(stop())
             self._hold = None
             self._hold_started = None
+            self._step = None
+            self._active_sequence = None
+            self._pick_stage = "idle"
             if self._mode != "fault":
                 self._mode = "idle"
+
+    def _check_zero(self, name: str) -> None:
+        """Refuse a sequence that needs the drop actuator homed first.
+
+        The guarded cycle raises the PDF's zero_pos_flag_false fault. The pick
+        approach is only refused. Called with the lock held.
+        """
+        if name not in _NEEDS_ZERO or self._zero_pos_flag:
+            return
+        if name == "drop_cycle_guarded":
+            self._trip(ZERO_POS_FLAG_FALSE)
+            raise RuntimeError(self._fault_message())
+        raise RuntimeError("home the drop actuator first (zero_pos_flag is FALSE)")
+
+    @property
+    def zero_pos_flag(self) -> bool:
+        """True after homing finished, until a fault or a manual encoder zero."""
+        return self._zero_pos_flag
+
+    @property
+    def pick_pos_flag(self) -> bool:
+        """True while offset_start is saved."""
+        return "offset_start" in self._refs
+
+    @property
+    def pick_stage(self) -> str:
+        """idle, lowering, ready, or returning."""
+        return self._pick_stage
+
+    def pick_start(self) -> None:
+        """Start the pick position step: lower to the plate and energize the magnet."""
+        self.start_loop(run_loop(1, "drop_pick_approach"))
+
+    def _pick_ready(self) -> None:
+        """Raise RuntimeError unless the pick step can jog or save. Lock held."""
+        if self._faults.any():
+            raise RuntimeError(self._fault_message())
+        if self._pick_stage == "lowering":
+            raise RuntimeError("still lowering to the plate (SW1 has not closed yet)")
+        if self._pick_stage != "ready":
+            raise RuntimeError("no pick position in progress; start pick_pos first")
+        if self._mode != "idle":
+            raise RuntimeError("wait for the current move to finish")
+
+    def pick_jog(self, step_in: float = PICK_JOG_IN) -> None:
+        """Retract the drop actuator step_in inches (measured by the encoder).
+
+        Starts the move and returns. tick() stops it at the target, or after
+        PICK_JOG_TIMEOUT_S if the encoder does not get there.
+        """
+        if step_in <= 0:
+            raise ValueError("step must be greater than zero")
+        with self._lock:
+            self._pick_ready()
+            cal = load_encoder_cal()
+            if not cal.calibrated:
+                raise RuntimeError("encoder is not calibrated; run 'enc cal' first")
+            ticks = self._io.encoder_ticks()
+            target = ticks + inches_to_ticks(-step_in, cal)
+            call = retract("drop", duration_s=PICK_JOG_TIMEOUT_S)
+            self._mode = "manual"
+            self._hold = call
+            self._hold_started = time.monotonic()
+            self._step = {"start": ticks, "target": target}
+            self._apply(call)
+
+    def pick_save(self) -> int:
+        """No slack: save offset_start, turn the magnet off, return home.
+
+        Returns the saved position in ticks. The return home runs as a
+        sequence (drop_return_home), so this returns at once.
+        """
+        with self._lock:
+            self._pick_ready()
+            ticks = self._io.encoder_ticks()
+            self._refs["offset_start"] = ticks
+            self._apply(stop())
+        self.start_loop(run_loop(1, "drop_return_home"))
+        return ticks
 
     def _check_refs(self, sequence) -> None:
         """Refuse a sequence that needs a saved position or calibration it lacks.
@@ -290,6 +436,12 @@ class Engine:
         self._apply(stop())
         self._hold = None
         self._hold_started = None
+        self._step = None
+        self._active_sequence = None
+        self._pick_stage = "idle"
+        if FAULT_INVALIDATES_CALIBRATION:
+            self._zero_pos_flag = False
+            self._refs.clear()
         self._mode = "fault"
 
     def _fault_message(self) -> str:
@@ -314,6 +466,7 @@ class Engine:
         with self._lock:
             self._io.encoder_zero()
             self._refs.clear()  # saved ticks mean nothing after a zero
+            self._zero_pos_flag = False  # only finishing the homing sequence sets it
 
     def encoder_debug(self) -> dict:
         """Return raw 750-631 status, unwrapped ticks, and calibrated distance."""
@@ -354,10 +507,35 @@ class Engine:
             dbg["unit"] = cal.unit
             dbg["calibrated"] = cal.calibrated
             return {
+                "t": time.monotonic(),
                 "mode": self._mode,
                 "image": list(self._image),
+                "outputs": self._outputs(),
+                "inputs": with_input_aliases(self._io.inputs()),
                 "faults": [f.as_dict() for f in self._faults.active()],
+                "zero_pos_flag": self._zero_pos_flag,
+                "pick_pos_flag": "offset_start" in self._refs,
+                "pick_stage": self._pick_stage,
                 "offset_start": self._refs.get("offset_start"),
                 "encoder": dbg,
                 "sequence": self._sequencer.state(time.monotonic()),
             }
+
+    def _outputs(self) -> dict:
+        """What each actuator is doing: extend, retract, off (magnet: on, off)."""
+        result = {}
+        for name, spec in ACTUATORS.items():
+            ext = self._image[OUTPUTS.index(spec["extend"])]
+            ret = self._image[OUTPUTS.index(spec["retract"])] if spec["retract"] else 0
+            if spec["retract"] is None:
+                result[name] = "on" if ext else "off"
+            else:
+                result[name] = "extend" if ext else ("retract" if ret else "off")
+        return result
+
+
+def _reached(target: int, start: int, current: int) -> bool:
+    """True once current has reached target, travelling from start."""
+    if target >= start:
+        return current >= target
+    return current <= target

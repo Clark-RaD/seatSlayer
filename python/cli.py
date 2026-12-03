@@ -7,7 +7,8 @@ the result. This file does not name a terminal and does not build a phase.
 from __future__ import annotations
 
 import time
-from engine import Engine
+from debug import LiveDebug
+from engine import Engine, PICK_JOG_IN
 from funct import (
     calibrate_from_points,
     extend,
@@ -20,16 +21,12 @@ from funct import (
 )
 
 
-# How long one pick position jog retracts the drop actuator, in seconds.
-PICK_JOG_S = 0.2
-
-
 class Cli:
     """Read lines and call the public functions."""
 
-    def __init__(self, engine: Engine) -> None:
+    def __init__(self, engine: Engine, debug: LiveDebug | None = None) -> None:
         self.engine = engine
-        self._pick_active = False
+        self.debug = debug  # shared with the GUI when main.py passes one
 
     def repl(self) -> None:
         """Read until quit, EOF, or Ctrl-C."""
@@ -56,7 +53,8 @@ class Cli:
         print("faults | faults reset | faults log [count]")
         print("enc status | enc zero | enc watch [seconds] | enc move <actuator> <target_ticks> [timeout_s] | enc cal <distance> [unit]")
         print("home_drop")
-        print("pick_pos | pick_jog | pick_save | pick_abort")
+        print("pick_pos | pick_jog [inches] | pick_save | pick_abort")
+        print("debug | debug on | debug off | debug watch [seconds] | debug log [count]")
         print("abort   (stop everything now, even in a sequence)")
         print("set_input <name> <0|1>   (mock only)")
         print("help")
@@ -87,7 +85,7 @@ class Cli:
                     print("homing cancelled")
                     return False
                 self.engine.start_loop(run_loop(1, "drop_actuator_homing"))
-                print("homing started")
+                print("homing started; zero_pos_flag is set when home_switch closes")
             elif cmd == "stop_loop":
                 self.engine.request_stop_loop()
             elif cmd == "reset":
@@ -101,13 +99,15 @@ class Cli:
             elif cmd == "pick_pos":
                 self._pick_position()
             elif cmd == "pick_jog":
-                self._pick_jog()
+                self._pick_jog(args)
             elif cmd == "pick_save":
                 self._pick_save()
             elif cmd in ("pick_abort", "abort"):
                 self._pick_abort()
             elif cmd == "faults":
                 self._handle_faults(args)
+            elif cmd == "debug":
+                self._handle_debug(args)
             elif cmd == "inputs":
                 print(with_input_aliases(self.engine.shm.inputs()))
             elif cmd == "set_input":
@@ -129,11 +129,12 @@ class Cli:
         """Start the pick position step (Drop Cycle Guarded.pdf, Pick position lane).
 
         Lowers the drop actuator until SW1 closes, stops, and energizes the
-        magnet. This returns at once, so status, set_input, faults and the
-        rest keep working while it lowers. Then:
-          pick_jog    jog up a small amount (repeat until the bag has no slack)
-          pick_save   no slack: save offset_start, magnet off, drop returns home
-          pick_abort  stop and leave offset_start as it was
+        magnet. Returns at once, so status, set_input, faults and debug keep
+        working while it lowers. The engine owns the step, so the GUI's
+        pick buttons drive the same thing. Then:
+          pick_jog [inches]  retract a small step (repeat until no slack)
+          pick_save          no slack: save offset_start, magnet off, drop returns home
+          pick_abort         stop and leave offset_start as it was
         """
         answer = input(
             "Ready to calibrate pick position? Caution: drop actuator will "
@@ -142,52 +143,68 @@ class Cli:
         if answer != "y":
             print("pick position cancelled")
             return
-        self.engine.start_loop(run_loop(1, "drop_pick_approach"))
-        self._pick_active = True
-        print("lowering to the plate. Use status to watch; when the magnet is on:")
-        print("  pick_jog | pick_save | pick_abort   (abort = stop everything now)")
+        self.engine.pick_start()
+        print("lowering to the plate. Use status or debug to watch; when the magnet is on:")
+        print("  pick_jog [inches] | pick_save | pick_abort   (abort = stop everything now)")
 
-    def _pick_ready(self) -> bool:
-        """True when the plate is found and the pick step can jog or save."""
-        if not self._pick_active:
-            print("no pick position in progress; run pick_pos first")
-            return False
-        mode = self.engine.state()["mode"]
-        if mode == "sequence":
-            print("still lowering to the plate (SW1 has not closed yet)")
-            return False
-        if mode == "fault":
-            self._pick_active = False
-            self._handle_faults([])
-            return False
-        return True
-
-    def _pick_jog(self) -> None:
-        if not self._pick_ready():
-            return
-        self.engine.actuate(retract("drop", duration_s=PICK_JOG_S))
-        time.sleep(PICK_JOG_S + 0.1)
-        print(f"  ticks={self.engine.shm.encoder_ticks()}")
+    def _pick_jog(self, args: list[str]) -> None:
+        step = float(args[0]) if args else PICK_JOG_IN
+        self.engine.pick_jog(step)
+        print(f"jogging up {step:g} in")
 
     def _pick_save(self) -> None:
-        if not self._pick_ready():
-            return
-        ticks = self.engine.save_offset_start()
-        self.engine.actuate(stop())
-        self._pick_active = False
+        ticks = self.engine.pick_save()
         cal = load_encoder_cal()
         dist = ticks_to_distance(ticks, cal)
         print(f"offset_start saved: {ticks} ticks ({dist:.2f} {cal.unit}). Magnet off.")
-        self.engine.start_loop(run_loop(1, "drop_return_home"))
-        print("returning the drop actuator to home. Use status to watch.")
+        print("returning the drop actuator to home. Use status or debug to watch.")
 
     def _pick_abort(self) -> None:
+        was = self.engine.pick_stage
         self.engine.abort()
-        if self._pick_active:
-            print("pick position aborted, offset_start not changed")
+        print("pick position aborted, offset_start not changed" if was != "idle" else "stopped")
+
+    def _live(self) -> LiveDebug:
+        """The shared LiveDebug, or one of our own if main.py did not pass one."""
+        if self.debug is None:
+            self.debug = LiveDebug(self.engine)
+        self.debug.start()  # does nothing if it is already running
+        return self.debug
+
+    def _print_event(self, event) -> None:
+        print(event.line())
+
+    def _handle_debug(self, args: list[str]) -> None:
+        """debug | debug on | debug off | debug watch [seconds] | debug log [count]"""
+        live = self._live()
+        sub = args[0] if args else "show"
+        if sub == "show":
+            print(live.format_snapshot())
+        elif sub == "on":
+            live.subscribe(self._print_event)
+            print("live debug on: events print as they happen (debug off to stop)")
+        elif sub == "off":
+            live.unsubscribe(self._print_event)
+            print("live debug off")
+        elif sub == "watch":
+            duration = float(args[1]) if len(args) > 1 else 10.0
+            end_time = time.monotonic() + duration
+            print(f"watching for {duration:.0f}s (Ctrl-C to stop)...")
+            try:
+                while time.monotonic() < end_time:
+                    print(live.format_line())
+                    time.sleep(0.25)
+            except KeyboardInterrupt:
+                print()
+        elif sub == "log":
+            count = int(args[1]) if len(args) > 1 else 20
+            events = live.recent(count)
+            if not events:
+                print("no events yet")
+            for event in events:
+                print(event.line())
         else:
-            print("stopped")
-        self._pick_active = False
+            raise ValueError("usage: debug | debug on | debug off | debug watch [seconds] | debug log [count]")
 
     def _handle_faults(self, args: list[str]) -> None:
         """Show active faults, clear them, or show the fault log."""
@@ -232,6 +249,7 @@ class Cli:
                 time.sleep(0.01)
                 shm.encoder_clear_ctrl()
             print("encoder zeroed (ticks=0, distance=0.0)")
+            print("zero_pos_flag cleared; run home_drop to set it")
             if had_pick:
                 print("offset_start cleared; run pick_pos again")
 

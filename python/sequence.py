@@ -159,17 +159,18 @@ def drop_distance_sequence() -> Sequence:
 def drop_actuator_homing() -> Sequence:
     """Retract drop until the home switch is seen, then clear.
 
-    The caller (CLI or GUI) is responsible for the operator prompt and for
-    recording the encoder value as zero after this sequence finishes. The
-    zero flag is not handled here.
+    The caller (CLI or GUI) is responsible for the operator prompt. When the
+    sequence finishes without a fault, the engine zeroes the encoder and sets
+    zero_pos_flag. If the switch is not seen in HOME_TIMEOUT_S it faults.
     """
     actuator = "drop"
     retract_call = retract(actuator)
     phases = (
         Phase("1.a", "retract_to_home", retract_call,
-              until_s=30.0,
+              until_s=HOME_TIMEOUT_S,
               until_input="home_switch",
-              until_value=1),
+              until_value=1,
+              fault_on_timeout=DROP_HOME_TIMEOUT),
         Phase("1.b", "clear", stop(actuator), until_s=0.1),
     )
     return Sequence("drop_actuator_homing", phases)

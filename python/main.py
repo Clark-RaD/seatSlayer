@@ -11,6 +11,7 @@ import os
 import threading
 
 from cli import Cli
+from debug import LiveDebug
 from engine import Engine
 
 
@@ -26,6 +27,8 @@ def main() -> int:
     parser.add_argument("--gui", action="store_true")
     parser.add_argument("--mock", action="store_true",
                         help="use in-memory I/O instead of the real coupler")
+    parser.add_argument("--debug", action="store_true",
+                        help="print live debug events to the terminal as they happen")
     args = parser.parse_args()
     use_cli = args.cli or not args.gui
     use_gui = args.gui
@@ -46,15 +49,21 @@ def main() -> int:
         return 1
 
     engine.start()
+    # One LiveDebug, shared by the CLI (debug commands) and the GUI (debug window).
+    debug = LiveDebug(engine)
+    debug.start()
+    if args.debug:
+        debug.subscribe(lambda event: print(event.line()))
     try:
         if use_gui and use_cli:
-            threading.Thread(target=Cli(engine).repl, daemon=True).start()
-            Gui(engine).run()
+            threading.Thread(target=Cli(engine, debug).repl, daemon=True).start()
+            Gui(engine, debug).run()
         elif use_gui:
-            Gui(engine).run()
+            Gui(engine, debug).run()
         else:
-            Cli(engine).repl()
+            Cli(engine, debug).repl()
     finally:
+        debug.stop()
         engine.shutdown()
     return 0
 
