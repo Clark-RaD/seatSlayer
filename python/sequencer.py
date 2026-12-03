@@ -135,8 +135,12 @@ class Sequencer:
         the timeout.
         """
         if phase.until_input is not None:
-            if inputs.get(phase.until_input) == phase.until_value:
+            name = phase.until_input
+            if name in SWITCHES:
+                name = SWITCHES[name]
+            if inputs.get(name) == phase.until_value:
                 return True
+    
         started = self._phase_started if self._phase_started is not None else now
         return now - started >= phase.until_s
 

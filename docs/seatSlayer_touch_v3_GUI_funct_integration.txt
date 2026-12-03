@@ -1,0 +1,165 @@
+SEATSLAYER GUARDED DROP - TOUCH GUI V3 / GUI_funct INTEGRATION NOTES
+November 12, 2026
+
+FILES
+  seatSlayer_guarded_drop_touch_v3.ui      Qt Designer user interface
+  seatSlayer_touch_v3_GUI_funct_integration.txt   These integration notes
+
+SCOPE
+  .ui elements and declarative Qt connections only. No motor control, fault
+  detection, flashing, or run-state enforcement was implemented. Keep the
+  existing GUI_funct behavior until it is deliberately updated and tested.
+
+WHAT CHANGED IN THE .UI
+  * Fixed main window: 1280 x 1024 (minimum and maximum also fixed).
+  * Top tabs: DROP CYCLE (index 0), CALIBRATION (index 1),
+    MANUAL JOG (index 2), FAULTS (index 3).
+  * Enlarged touch buttons and text. Calibration now uses THREE side-by-side
+    cards, not a scroll area. No QScrollArea or other scrollable layout remains.
+  * Persistent status row above the tabs on EVERY page:
+      lblCycleStatus, lblZeroPosFlag, lblPickPosFlag,
+      lblActiveFaultCount, lblGuardCycleReady, lblCalibrationRequired.
+    The top header also contains lblRuntimeState and lblGuardSummary.
+  * Dedicated LIVE STATUS overlay: groupSystemOverview.
+    A checkable btnToggleLiveStatus in the header expands/collapses the
+    floating panel WITHOUT changing tab content height. btnCloseLiveStatus
+    also collapses it. Both interactions are already connected IN THE .ui:
+       btnToggleLiveStatus.toggled(bool)
+           -> groupSystemOverview.setVisible(bool)
+       btnCloseLiveStatus.clicked(bool)
+           -> btnToggleLiveStatus.setChecked(bool)
+    It starts CLOSED. When shown, its contents remain unchanged across tabs.
+    Detailed readouts: lblHalCurrentPos, lblHal2Pos, lblHalZeroPos,
+    lblOffsetStart, lblSw1State, lblSw2State, lblAct1Motion,
+    lblAct2Motion, lblMagnetState.
+  * btnStopAllMotion is ALWAYS top right OUTSIDE the tabs AND the overlay.
+    It starts enabled. It is only a UI command request until wired to the
+    controller; it is not a hardware emergency stop.
+  * Fault history uses txtFaultHistory without any scrollbars. GUI_funct must
+    present only a single bounded page of entries at a time, controlled by
+    btnFaultHistoryOlder, btnFaultHistoryNewer and lblFaultHistoryPage.
+    Retain the complete NVM record in the controller/storage.
+  * btnResetFaults is on the Faults tab, and is disabled by default.
+  * Both calibration variables use ONLY zero_pos_flag and pick_pos_flag,
+    not zero_pos_set_flag / pick_pos_set_flag.
+
+COMPATIBILITY
+  All 19 original widget names, all 4 original layout names and both
+  original spacer names from seatSlayer_proto0.ui are preserved. These include
+  btnStartLoop, btnStopLoop, spinDelay, spinCycles, lblCyclesCompleted,
+  btnResetCycles, btnJogRetract, btnJogExtend, MainWindow, centralWidget,
+  menubar, and statusbar. New widgets have their own stable names.
+
+GUI_funct INTEGRATION TODO
+
+  1. Render controller state into header and overlay on every state update.
+     Ensure unknown/stale state is visually distinct from safe TRUE/CLEAR.
+     Update label text AND dynamic statusLevel property on status labels.
+     Accepted statusLevel values in QSS: unknown, active, warning, clear.
+     After changing the property: unpolish()/polish() label style if needed.
+     Refresh only from the GUI thread, preferably from a coherent snapshot.
+
+  2. Flash FAULTS tab if ANY active/latched fault exists. Recommended QTimer
+     interval: 500 ms; alternate tab text/icon using tabBar().setTabTextColor.
+     Keep a permanent red fault count/label even between flashes. The FAULTS
+     tab MUST remain enabled, including during fault.
+
+  3. Flash CALIBRATION tab when not (zero_pos_flag and pick_pos_flag).
+     Never interpret UNKNOWN as calibrated. Also keep the persistent
+     lblCalibrationRequired and two flag labels current. On a fault,
+     prioritize the fault alert and avoid enabling calibration motion.
+
+  4. Disable tabs according to controller state, always in this order:
+     a. If fault occurs, stop motion in the CONTROLLER immediately.
+     b. Switch to FAULTS tab BEFORE disabling other tabs.
+     c. Set index 0 (DROP CYCLE) enabled when NOT faulted.
+        Set index 1 (CALIBRATION) enabled when NOT faulted AND not running.
+        Set index 2 (MANUAL JOG) enabled when NOT faulted AND not running.
+        Set index 3 (FAULTS) ALWAYS enabled.
+     d. On all faults, disable start/jog actions in addition to tab disable.
+     Tab disable is only a presentation/interaction control, not the safety
+     gate. Backend command handlers must reject disallowed motor commands.
+
+  5. Connect btnStopAllMotion to a latched/priority controller-side stop of
+     both actuator commands. Define safe magnet behavior for the actual
+     mechanics; a sudden de-energization may drop a suspended weight.
+     KEEP this control usable during fault, disconnect and disabled tabs.
+     Consider a hardware E-stop / safety-rated stop path as appropriate.
+
+  6. Calibration workflow:
+     btnHomeAct1: prompt, retract ACT1 to SW2, watchdog / HAL validity,
+       record hal_zero_pos and set zero_pos_flag.
+     btnBeginDroppedPosition, btnCalJogAct2Raise, btnCalJogAct2Lower,
+       btnConfirmDroppedPosition: guarded ACT2 movement and explicit operator
+       confirmation. ANY ACT2 movement clears pick_pos_flag.
+     btnStartPickCalibration: slowly extend ACT1 to SW1 then energize magnet.
+     btnJogUpAct1: retract by a bounded step from spinPickJogIncrement.
+     btnSavePickPosition: only after operator confirms no slack; record
+       offset_start and set pick_pos_flag.
+     btnCancelSetup: safely terminate calibration, abort partial operations;
+       ESC should invoke same action while calibrating.
+     Never enable another stage without valid previous prerequisites.
+
+  7. Manual jogging:
+     Legacy btnJogRetract / btnJogExtend and new btnJogAct2Raise /
+     btnJogAct2Lower use pressed -> command and released -> stop.
+     Enforce stop on leave/focus loss, tab change, communication loss,
+     feedback timeout, any fault, or automatic cycle entry. Controller must
+     reject simultaneous ACT1 and ACT2 commands, independently of UI.
+
+  8. Guarded sequence:
+     btnStartLoop may enable ONLY if BOTH calibration flags true, zero and
+     pick bounds valid, no active/latched fault, telemetry fresh, no movement
+     conflict, and controller online. Enforce guards before EACH motor step.
+     btnStopLoop is a sequence cancel; btnStopAllMotion is always available.
+     Preserve cycle count and delay behaviors from existing GUI_funct.
+
+  9. Fault tab:
+     Map nine indicators (as drawn in flowchart) to the existing labels:
+        lblFaultZeroPosFlagFalse
+        lblFaultPickPosFlagFalse
+        lblFaultPickCalibration (flowchart identifier truncated / TBD)
+        lblFaultAct1RetractTimeout
+        lblFaultMagRelease
+        lblFaultHalFeedbackCmd
+        lblFaultMultiAct
+        lblFaultGlobalBoundZero
+        lblFaultGlobalBoundOffset
+     Display fault count in lblActiveFaultCount and details in
+     lblFaultHeadline. btnResetFaults must be enabled ONLY after root causes
+     resolve; reset clears VM latches but retains the NVM history.
+     Do not automatically resume after reset. The flowchart indicates
+     invalidating both calibration flags on fault; align final backend
+     policy with the hardware and existing flow before implementing.
+
+ 10. Fault history paging WITHOUT scrolling:
+     Store/display no more than fits in txtFaultHistory (e.g., 5-6 concise
+     lines at 12 pt); use page buttons to select older/newer records.
+     btnFaultHistoryOlder / btnFaultHistoryNewer default disabled.
+     Update lblFaultHistoryPage. Never feed an unbounded log to the widget.
+
+SAFETY RECOMMENDATIONS / OPEN FLOWCHART QUESTIONS
+  * Use independent motor watchdogs, travel limits, and command-versus-HAL
+    feedback validation with freshness and plausible direction/speed checks.
+  * Debounce SW1/SW2; watch for contradictory or stuck sensor readings.
+  * Decide whether zero/pick missing flags alone should latch faults during
+    initial setup, or should instead be a NOT READY state. The flowchart
+    marks missing flags as faults at cycle start; avoid needless lockout
+    before the operator can calibrate.
+  * Define precise units and reference for +/-10% pick tolerance and +5%
+    global bound; validate zero reference, timeouts and offsets for NULL.
+  * SW1 opening after magnet release only infers a successful drop; it does
+    not directly prove the magnet output switched off.
+  * Manual jog should require a dead-man/hold strategy with a controller
+    communication watchdog; GUI button behavior alone cannot guarantee stop.
+  * DO NOT rely on Qt tab disabled/hidden state as a motor safety function.
+
+VALIDATION PERFORMED
+  * XML parse success; no invalid notr placement.
+  * Size is 1280 x 1024; min and max both 1280 x 1024.
+  * Original widget/layout/spacer names preserved, no duplicate object names.
+  * No QScrollArea; QTabWidget scroll buttons disabled; both QPlainTextEdit
+    scroll bar policies set to ScrollBarAlwaysOff.
+  * Overlay show/hide signal connections present in .ui; floating overlay
+    is above the tab pages but below the always-visible STOP header.
+  * QT Designer / real screen rendering has not been verified in this runtime.

@@ -59,6 +59,8 @@ class Cli:
                 self.engine.reset_count()
             elif cmd == "status":
                 print(self.engine.state())
+            elif cmd == "inputs":
+                print(self.engine.inputs())
             else:
                 print("unknown command")
         except (IndexError, TypeError, ValueError, RuntimeError) as exc:
