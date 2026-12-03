@@ -201,6 +201,7 @@ SEQUENCES = (
     "drop_actuator_homing",
     "drop_cycle_guarded",
     "drop_pick_approach",
+    "drop_return_home",
 )
 
 

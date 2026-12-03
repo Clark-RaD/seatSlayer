@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from faults import MAGNET_PLATE_TIMEOUT, DROP_RETRACT_TIMEOUT
+from faults import MAGNET_PLATE_TIMEOUT, DROP_RETRACT_TIMEOUT, DROP_HOME_TIMEOUT
 from funct import Actuation, extend, retract, stop
 
 # Phase times for this sequence. Change these here, not in run_loop().
@@ -19,6 +19,7 @@ RETRACT_S = 1.0
 EXTEND_TIMEOUT_S = 30.0  # drop_cycle_guarded: SW1 must close within this
 RETRACT_TIMEOUT_S = 15.0  # drop_cycle_guarded: the lift must finish within this
 RELEASE_LIFT_IN = 1.5  # drop_cycle_guarded: lift this far above offset_start
+HOME_TIMEOUT_S = 30.0  # drop_return_home: the home switch must close within this
 
 
 @dataclass(frozen=True)
@@ -230,6 +231,30 @@ def drop_pick_approach() -> Sequence:
     return Sequence("drop_pick_approach", phases)
 
 
+def drop_return_home() -> Sequence:
+    """Turn everything off, then retract drop until the home switch closes.
+
+    Runs at the end of the pick position step, so the drop actuator is up
+    and out of the way before drop_cycle_guarded starts and extends to the
+    plate. offset_start is not touched and the encoder is not zeroed.
+
+    1.a clears every output, which de-energizes the magnet, and waits for
+        it to release.
+    1.b retracts drop until home_switch closes. If it has not closed in
+        HOME_TIMEOUT_S the sequence faults and every output is forced off.
+    1.c clears everything.
+    """
+    phases = (
+        Phase("1.a", "magnet_off", stop(), until_s=0.3),
+        Phase("1.b", "retract_to_home", retract("drop"),
+              until_s=HOME_TIMEOUT_S,
+              until_input="home_switch", until_value=1,
+              fault_on_timeout=DROP_HOME_TIMEOUT),
+        Phase("1.c", "clear", stop(), until_s=0.1),
+    )
+    return Sequence("drop_return_home", phases)
+
+
 SEQUENCES = {
     "drop_test_sequence": drop_test_sequence,
     "drop_sensor_sequence": drop_sensor_sequence,
@@ -237,6 +262,7 @@ SEQUENCES = {
     "drop_actuator_homing": drop_actuator_homing,
     "drop_cycle_guarded": drop_cycle_guarded,
     "drop_pick_approach": drop_pick_approach,
+    "drop_return_home": drop_return_home,
 }
 
 

@@ -132,7 +132,7 @@ class Cli:
         magnet. This returns at once, so status, set_input, faults and the
         rest keep working while it lowers. Then:
           pick_jog    jog up a small amount (repeat until the bag has no slack)
-          pick_save   no slack: save the position as offset_start
+          pick_save   no slack: save offset_start, magnet off, drop returns home
           pick_abort  stop and leave offset_start as it was
         """
         answer = input(
@@ -178,6 +178,8 @@ class Cli:
         cal = load_encoder_cal()
         dist = ticks_to_distance(ticks, cal)
         print(f"offset_start saved: {ticks} ticks ({dist:.2f} {cal.unit}). Magnet off.")
+        self.engine.start_loop(run_loop(1, "drop_return_home"))
+        print("returning the drop actuator to home. Use status to watch.")
 
     def _pick_abort(self) -> None:
         self.engine.abort()
