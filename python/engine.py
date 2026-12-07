@@ -78,6 +78,8 @@ class Engine:
         # zero_pos_flag: set when homing finishes. Cleared by a fault (see
         # FAULT_INVALIDATES_CALIBRATION) and by any encoder zero that is not homing.
         self._zero_pos_flag = False
+        # home_confirmed: the operator checked the homed position. Pick needs it.
+        self._home_confirmed = False
         self._active_sequence: str | None = None
         # pick_stage: idle, lowering, ready (jog and save), returning.
         self._pick_stage = "idle"
@@ -286,6 +288,7 @@ class Engine:
             self._io.encoder_zero()
             self._refs.clear()  # saved ticks mean nothing after a zero
             self._zero_pos_flag = True
+            self._home_confirmed = False  # the operator confirms this new home
         elif name == "drop_pick_approach":
             self._pick_stage = "ready"
         elif name == "drop_return_home":
@@ -337,8 +340,31 @@ class Engine:
         """idle, lowering, ready, or returning."""
         return self._pick_stage
 
+    @property
+    def home_confirmed(self) -> bool:
+        """True once the operator confirmed the homed position."""
+        return self._home_confirmed
+
+    def confirm_home(self) -> None:
+        """The operator checked the homed position. Pick position needs this.
+
+        Raises RuntimeError if the drop actuator is not homed, is still
+        moving, or a fault is active.
+        """
+        with self._lock:
+            if self._faults.any():
+                raise RuntimeError(self._fault_message())
+            if not self._zero_pos_flag:
+                raise RuntimeError("home the drop actuator first (zero_pos_flag is FALSE)")
+            if self._mode == "sequence":
+                raise RuntimeError("wait for the current move to finish")
+            self._home_confirmed = True
+
     def pick_start(self) -> None:
         """Start the pick position step: lower to the plate and energize the magnet."""
+        with self._lock:
+            if self._zero_pos_flag and not self._home_confirmed:
+                raise RuntimeError("confirm the home position first (confirm_home)")
         self.start_loop(run_loop(1, "drop_pick_approach"))
 
     def _pick_ready(self) -> None:
@@ -441,6 +467,7 @@ class Engine:
         self._pick_stage = "idle"
         if FAULT_INVALIDATES_CALIBRATION:
             self._zero_pos_flag = False
+            self._home_confirmed = False
             self._refs.clear()
         self._mode = "fault"
 
@@ -467,6 +494,7 @@ class Engine:
             self._io.encoder_zero()
             self._refs.clear()  # saved ticks mean nothing after a zero
             self._zero_pos_flag = False  # only finishing the homing sequence sets it
+            self._home_confirmed = False
 
     def encoder_debug(self) -> dict:
         """Return raw 750-631 status, unwrapped ticks, and calibrated distance."""
@@ -514,6 +542,7 @@ class Engine:
                 "inputs": with_input_aliases(self._io.inputs()),
                 "faults": [f.as_dict() for f in self._faults.active()],
                 "zero_pos_flag": self._zero_pos_flag,
+                "home_confirmed": self._home_confirmed,
                 "pick_pos_flag": "offset_start" in self._refs,
                 "pick_stage": self._pick_stage,
                 "offset_start": self._refs.get("offset_start"),

@@ -52,7 +52,7 @@ class Cli:
         print("inputs")
         print("faults | faults reset | faults log [count]")
         print("enc status | enc zero | enc watch [seconds] | enc move <actuator> <target_ticks> [timeout_s] | enc cal <distance> [unit]")
-        print("home_drop")
+        print("home_drop | confirm_home   (confirm the homed position before pick_pos)")
         print("pick_pos | pick_jog [inches] | pick_save | pick_abort")
         print("debug | debug on | debug off | debug watch [seconds] | debug log [count]")
         print("abort   (stop everything now, even in a sequence)")
@@ -85,7 +85,10 @@ class Cli:
                     print("homing cancelled")
                     return False
                 self.engine.start_loop(run_loop(1, "drop_actuator_homing"))
-                print("homing started; zero_pos_flag is set when home_switch closes")
+                print("homing started; when it finishes, check the position and run confirm_home")
+            elif cmd == "confirm_home":
+                self.engine.confirm_home()
+                print("home position confirmed; pick_pos is now allowed")
             elif cmd == "stop_loop":
                 self.engine.request_stop_loop()
             elif cmd == "reset":
