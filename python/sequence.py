@@ -19,6 +19,7 @@ RETRACT_S = 1.0
 EXTEND_TIMEOUT_S = 30.0  # drop_cycle_guarded: SW1 must close within this
 RETRACT_TIMEOUT_S = 15.0  # drop_cycle_guarded: the lift must finish within this
 RELEASE_LIFT_IN = 1.5  # drop_cycle_guarded: lift this far above offset_start
+DROP_DELAY_S = 5.0  # drop_cycle_guarded: hold at the drop height before releasing
 HOME_TIMEOUT_S = 30.0  # drop_return_home: the home switch must close within this
 
 
@@ -190,7 +191,8 @@ def drop_cycle_guarded() -> Sequence:
         offset_start (the saved pick position). If it gets there late, past
         RETRACT_TIMEOUT_S, the sequence faults and every output is forced
         off, which also releases the magnet.
-    1.e clears everything, which drops the magnet and the weight.
+    1.e holds there for DROP_DELAY_S with the magnet still on.
+    1.f clears everything, which drops the magnet and the weight.
 
     Needs offset_start (see pick_pos in the CLI) and a calibrated encoder.
     Not enforced yet: the zero flag, the offset_start +/- 10 % window at
@@ -207,7 +209,8 @@ def drop_cycle_guarded() -> Sequence:
               until_s=RETRACT_TIMEOUT_S,
               until_ref="offset_start", until_ref_offset_in=-RELEASE_LIFT_IN,
               fault_on_timeout=DROP_RETRACT_TIMEOUT),
-        Phase("1.e", "clear", stop(), until_s=0.1),
+        Phase("1.e", "hold_at_drop_height", stop("drop"), until_s=DROP_DELAY_S),
+        Phase("1.f", "release", stop(), until_s=0.1),
     )
     return Sequence("drop_cycle_guarded", phases)
 

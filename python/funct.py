@@ -134,6 +134,58 @@ def calibrate_from_points(
     return save_encoder_cal(ticks_per_unit=ticks_per_unit, unit=unit, path=path)
 
 
+def fit_ticks_per_unit(samples: list[tuple[float, int]]) -> tuple[float, list[float]]:
+    """Least-squares ticks per unit from measured (distance, ticks) samples.
+
+    Fits ticks = k * distance + b, so the starting tick count does not have
+    to be zero. Returns k and one residual per sample, in distance units
+    (how far each point is from the fitted line). Residuals that are small
+    compared with the travel mean the encoder really is linear; large ones
+    mean the ticks do not track the actuator with a single scale.
+    """
+    if len(samples) < 2:
+        raise ValueError("need at least two points")
+    n = len(samples)
+    mean_d = sum(d for d, _ in samples) / n
+    mean_t = sum(t for _, t in samples) / n
+    spread = sum((d - mean_d) ** 2 for d, _ in samples)
+    if spread == 0:
+        raise ValueError("all points are at the same distance")
+    k = sum((d - mean_d) * (t - mean_t) for d, t in samples) / spread
+    if k == 0:
+        raise ValueError("no encoder movement detected between the points")
+    b = mean_t - k * mean_d
+    return k, [(t - (k * d + b)) / k for d, t in samples]
+
+
+def calibrate_from_samples(
+    samples: list[tuple[float, int]],
+    unit: str = "mm",
+    path: Path = CAL_PATH,
+) -> tuple[EncoderCalibration, list[float]]:
+    """Fit samples with fit_ticks_per_unit, save the scale, return it and the residuals."""
+    k, residuals = fit_ticks_per_unit(samples)
+    return save_encoder_cal(ticks_per_unit=k, unit=unit, path=path), residuals
+
+
+WRONG_WAY_MIN_TICKS = 100
+
+
+def wrong_way(target: int, start: int, current: int) -> bool:
+    """True if the encoder has moved well away from target, not toward it.
+
+    A move toward target should make current approach it. If current has
+    gone the other way by more than half the planned travel (and at least
+    WRONG_WAY_MIN_TICKS), the encoder sign or the actuator direction is
+    not what the calibration says, and the move must stop.
+    """
+    planned = target - start
+    moved = current - start
+    if planned == 0 or moved * planned >= 0:
+        return False
+    return abs(moved) > max(abs(planned) // 2, WRONG_WAY_MIN_TICKS)
+
+
 def ticks_to_distance(ticks: int, cal: EncoderCalibration | None = None) -> float:
     """Convert unwrapped 750-631 ticks into calibrated distance units."""
     active = cal or load_encoder_cal()

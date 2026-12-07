@@ -10,7 +10,8 @@ calibrated encoder distance later.
 from __future__ import annotations
 
 import time
-from funct import inches_to_ticks, load_encoder_cal, ticks_to_distance
+from faults import ENCODER_DIRECTION
+from funct import inches_to_ticks, load_encoder_cal, ticks_to_distance, wrong_way
 from sequence import Phase, Sequence
 
 
@@ -164,6 +165,12 @@ class Sequencer:
         Input, raw tick, and calibrated distance checks come first so sensors
         finish the phase before the safety timeout.
         """
+        if phase.fault_on_input is not None:
+            name, value, code = phase.fault_on_input
+            if inputs.get(name) == value:
+                self._fault = code
+                return True
+
         if phase.until_input is not None:
             if inputs.get(phase.until_input) == phase.until_value:
                 return True
@@ -200,6 +207,9 @@ class Sequencer:
                 target = base + inches_to_ticks(phase.until_ref_offset_in)
                 start_ticks = self._phase_start_ticks if self._phase_start_ticks is not None else encoder_ticks
                 if _reached(target, start_ticks, encoder_ticks):
+                    return True
+                if wrong_way(target, start_ticks, encoder_ticks):
+                    self._fault = ENCODER_DIRECTION
                     return True
 
         started = self._phase_started if self._phase_started is not None else now

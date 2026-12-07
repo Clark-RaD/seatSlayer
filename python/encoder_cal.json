@@ -1,5 +1,5 @@
 {
-  "unit": "mm",
-  "ticks_per_unit": 36.549708,
+  "unit": "in",
+  "ticks_per_unit": 1047.5255050967419,
   "calibrated": true
 }

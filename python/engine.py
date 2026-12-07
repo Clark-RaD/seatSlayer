@@ -14,12 +14,13 @@ import os
 import threading
 import time
 
-from faults import PICK_POS_FLAG_FALSE, ZERO_POS_FLAG_FALSE, Faults
+from faults import ENCODER_DIRECTION, PICK_POS_FLAG_FALSE, ZERO_POS_FLAG_FALSE, Faults
 from funct import (
     ACTUATORS,
     OUTPUTS,
     Actuation,
     LoopRequest,
+    extend,
     load_encoder_cal,
     retract,
     run_loop,
@@ -27,6 +28,7 @@ from funct import (
     inches_to_ticks,
     ticks_to_distance,
     with_input_aliases,
+    wrong_way,
 )
 from mock_io import MockIO
 from sequence import get_sequence
@@ -78,8 +80,9 @@ class Engine:
         # zero_pos_flag: set when homing finishes. Cleared by a fault (see
         # FAULT_INVALIDATES_CALIBRATION) and by any encoder zero that is not homing.
         self._zero_pos_flag = False
-        # home_confirmed: the operator checked the homed position. Pick needs it.
-        self._home_confirmed = False
+        # drop_pos_confirmed: ACT2 was set to the drop position (outside this
+        # software) and the operator confirmed it. Pick position needs it.
+        self._drop_pos_confirmed = False
         self._active_sequence: str | None = None
         # pick_stage: idle, lowering, ready (jog and save), returning.
         self._pick_stage = "idle"
@@ -257,6 +260,9 @@ class Engine:
             if self._mode != "manual" or hold is None:
                 return
             step = self._step
+            if step is not None and wrong_way(step["target"], step["start"], encoder_ticks):
+                self._trip(ENCODER_DIRECTION)
+                return
             step_done = step is not None and _reached(
                 step["target"], step["start"], encoder_ticks
             )
@@ -288,7 +294,7 @@ class Engine:
             self._io.encoder_zero()
             self._refs.clear()  # saved ticks mean nothing after a zero
             self._zero_pos_flag = True
-            self._home_confirmed = False  # the operator confirms this new home
+            self._drop_pos_confirmed = False  # drop position is set again after a home
         elif name == "drop_pick_approach":
             self._pick_stage = "ready"
         elif name == "drop_return_home":
@@ -341,15 +347,20 @@ class Engine:
         return self._pick_stage
 
     @property
-    def home_confirmed(self) -> bool:
-        """True once the operator confirmed the homed position."""
-        return self._home_confirmed
+    def drop_pos_confirmed(self) -> bool:
+        """True once the operator confirmed the drop position (ACT2)."""
+        return self._drop_pos_confirmed
 
-    def confirm_home(self) -> None:
-        """The operator checked the homed position. Pick position needs this.
+    def confirm_drop_position(self) -> None:
+        """The operator positioned ACT2 and confirms the drop position.
 
-        Raises RuntimeError if the drop actuator is not homed, is still
-        moving, or a fault is active.
+        ACT2 is moved outside this software, so this is the operator's word.
+        It unlocks the pick position step. Confirming again invalidates a
+        saved pick position (Drop Cycle Guarded.pdf: moving ACT2 invalidates
+        pick_pos_flag), so pick position has to be set again.
+
+        Raises RuntimeError if the drop actuator is not homed, a move is in
+        progress, or a fault is active.
         """
         with self._lock:
             if self._faults.any():
@@ -358,13 +369,16 @@ class Engine:
                 raise RuntimeError("home the drop actuator first (zero_pos_flag is FALSE)")
             if self._mode == "sequence":
                 raise RuntimeError("wait for the current move to finish")
-            self._home_confirmed = True
+            if self._pick_stage != "idle":
+                raise RuntimeError("finish or cancel the pick position step first")
+            self._refs.pop("offset_start", None)
+            self._drop_pos_confirmed = True
 
     def pick_start(self) -> None:
         """Start the pick position step: lower to the plate and energize the magnet."""
         with self._lock:
-            if self._zero_pos_flag and not self._home_confirmed:
-                raise RuntimeError("confirm the home position first (confirm_home)")
+            if self._zero_pos_flag and not self._drop_pos_confirmed:
+                raise RuntimeError("set the drop position first (confirm_drop)")
         self.start_loop(run_loop(1, "drop_pick_approach"))
 
     def _pick_ready(self) -> None:
@@ -388,17 +402,37 @@ class Engine:
             raise ValueError("step must be greater than zero")
         with self._lock:
             self._pick_ready()
-            cal = load_encoder_cal()
-            if not cal.calibrated:
-                raise RuntimeError("encoder is not calibrated; run 'enc cal' first")
-            ticks = self._io.encoder_ticks()
-            target = ticks + inches_to_ticks(-step_in, cal)
-            call = retract("drop", duration_s=PICK_JOG_TIMEOUT_S)
-            self._mode = "manual"
-            self._hold = call
-            self._hold_started = time.monotonic()
-            self._step = {"start": ticks, "target": target}
-            self._apply(call)
+            self._start_step(-step_in, PICK_JOG_TIMEOUT_S)
+
+    def move_by(self, inches: float, timeout_s: float = 15.0) -> None:
+        """Move the drop actuator `inches` by the encoder: + extends, - retracts.
+
+        Starts the move and returns. tick() stops it at the target, after
+        timeout_s, on a fault, or on abort(). Outside the pick step, so you
+        can check the encoder scale against a tape before running a cycle.
+        """
+        if inches == 0:
+            raise ValueError("distance cannot be zero")
+        with self._lock:
+            if self._faults.any():
+                raise RuntimeError(self._fault_message())
+            if self._mode != "idle" or self._pick_stage != "idle":
+                raise RuntimeError("wait for the current move to finish")
+            self._start_step(inches, timeout_s)
+
+    def _start_step(self, inches: float, timeout_s: float) -> None:
+        """Start a move that ends when the encoder has moved `inches` (+ extend). Lock held."""
+        cal = load_encoder_cal()
+        if not cal.calibrated:
+            raise RuntimeError("encoder is not calibrated; run 'enc cal' first")
+        ticks = self._io.encoder_ticks()
+        target = ticks + inches_to_ticks(inches, cal)
+        call = (extend if inches > 0 else retract)("drop", duration_s=timeout_s)
+        self._mode = "manual"
+        self._hold = call
+        self._hold_started = time.monotonic()
+        self._step = {"start": ticks, "target": target}
+        self._apply(call)
 
     def pick_save(self) -> int:
         """No slack: save offset_start, turn the magnet off, return home.
@@ -467,7 +501,7 @@ class Engine:
         self._pick_stage = "idle"
         if FAULT_INVALIDATES_CALIBRATION:
             self._zero_pos_flag = False
-            self._home_confirmed = False
+            self._drop_pos_confirmed = False
             self._refs.clear()
         self._mode = "fault"
 
@@ -494,7 +528,7 @@ class Engine:
             self._io.encoder_zero()
             self._refs.clear()  # saved ticks mean nothing after a zero
             self._zero_pos_flag = False  # only finishing the homing sequence sets it
-            self._home_confirmed = False
+            self._drop_pos_confirmed = False
 
     def encoder_debug(self) -> dict:
         """Return raw 750-631 status, unwrapped ticks, and calibrated distance."""
@@ -542,7 +576,7 @@ class Engine:
                 "inputs": with_input_aliases(self._io.inputs()),
                 "faults": [f.as_dict() for f in self._faults.active()],
                 "zero_pos_flag": self._zero_pos_flag,
-                "home_confirmed": self._home_confirmed,
+                "drop_pos_confirmed": self._drop_pos_confirmed,
                 "pick_pos_flag": "offset_start" in self._refs,
                 "pick_stage": self._pick_stage,
                 "offset_start": self._refs.get("offset_start"),

@@ -27,6 +27,8 @@ DROP_RETRACT_TIMEOUT = "drop_retract_timeout"  # ACT1_retract_timeout in the PDF
 PICK_POS_FLAG_FALSE = "pick_pos_flag_false"
 ZERO_POS_FLAG_FALSE = "zero_pos_flag_false"
 DROP_HOME_TIMEOUT = "drop_home_timeout"
+DROP_LIFT_OVERTRAVEL = "drop_lift_overtravel"
+ENCODER_DIRECTION = "encoder_direction"
 
 FAULT_TEXT = {
     MAGNET_PLATE_TIMEOUT: (
@@ -40,6 +42,14 @@ FAULT_TEXT = {
     ),
     ZERO_POS_FLAG_FALSE: (
         "drop actuator is not homed (zero_pos_flag is FALSE); run home_drop before the cycle"
+    ),
+    DROP_LIFT_OVERTRAVEL: (
+        "drop actuator reached the home switch during the lift; the encoder "
+        "scale is probably wrong (run enc cal verify)"
+    ),
+    ENCODER_DIRECTION: (
+        "encoder counted the wrong way during a retract; the sign of "
+        "ticks_per_unit is probably wrong (run enc cal verify)"
     ),
     DROP_HOME_TIMEOUT: (
         "drop actuator did not reach the home switch before the return-home timeout"

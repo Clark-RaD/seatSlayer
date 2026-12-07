@@ -177,7 +177,7 @@ class LiveDebug:
         for code in sorted(codes_old - codes_new):
             out.append(("fault", f"cleared {code}"))
 
-        for flag in ("zero_pos_flag", "home_confirmed", "pick_pos_flag"):
+        for flag in ("zero_pos_flag", "drop_pos_confirmed", "pick_pos_flag"):
             if old[flag] != new[flag]:
                 out.append(("flag", f"{flag} -> {str(new[flag]).upper()}"))
         if old["offset_start"] != new["offset_start"]:

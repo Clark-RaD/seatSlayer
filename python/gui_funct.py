@@ -7,7 +7,7 @@ whatever one does the other sees.
 
 Widget -> engine map (the full table is in the PR description):
   btnHomeAct1               engine.start_loop(run_loop(1, "drop_actuator_homing"))
-  (after homing)            prompt -> engine.confirm_home(); START PICK waits for it
+  btnConfirmDroppedPosition engine.confirm_drop_position(); START PICK waits for it
   btnStartPickCalibration   engine.pick_start()
   btnJogUpAct1              engine.pick_jog(spinPickJogIncrement)
   btnSavePickPosition       engine.pick_save()
@@ -75,7 +75,7 @@ UNAVAILABLE = (
 # ACT2 and the dropped-position steps have no machine behind them yet.
 DISABLED = (
     "btnBeginDroppedPosition", "btnCalJogAct2Raise", "btnCalJogAct2Lower",
-    "btnConfirmDroppedPosition", "btnJogAct2Raise", "btnJogAct2Lower",
+    "btnJogAct2Raise", "btnJogAct2Lower",
 )
 
 
@@ -132,7 +132,6 @@ class Gui(QMainWindow, Ui_MainWindow):
         self.debug.start()  # does nothing if main.py already started it
         # Set before setupUi: Qt sends changeEvent while the UI is being built.
         self._jogging = False
-        self._home_prompted = False  # asked about the current home already
         self._history_page = 0
         self._flash_on = False
         self.setupUi(self)
@@ -177,6 +176,7 @@ class Gui(QMainWindow, Ui_MainWindow):
         self.btnCancelSetup.clicked.connect(self._abort)
 
         self.btnHomeAct1.clicked.connect(self._home)
+        self.btnConfirmDroppedPosition.clicked.connect(self._confirm_drop)
         self.btnStartPickCalibration.clicked.connect(self._pick_start)
         self.btnJogUpAct1.clicked.connect(
             lambda: self._call(self.engine.pick_jog, self.spinPickJogIncrement.value())
@@ -251,19 +251,16 @@ class Gui(QMainWindow, Ui_MainWindow):
                          "The drop actuator will retract to the home switch. Continue?"):
             self._call(self.engine.start_loop, run_loop(1, "drop_actuator_homing"))
 
-    def _ask_home_confirm(self) -> None:
-        """After homing: the operator checks the position before pick is allowed.
+    def _confirm_drop(self) -> None:
+        """CONFIRM POSITION: the operator set ACT2 (outside this software).
 
-        Yes confirms it and unlocks START PICK. No leaves it unconfirmed;
-        run HOME ACT1 again.
+        Unlocks the pick position step. Confirming again clears a saved pick.
         """
-        if self._confirm("Confirm home position",
-                         "Homing finished and the encoder is zeroed.\n\n"
-                         "Is the drop actuator at the correct home position?\n"
-                         "Yes unlocks pick position. No: home again."):
-            self._call(self.engine.confirm_home)
-        else:
-            self._message("home not confirmed: run HOME ACT1 again")
+        if self._confirm("Confirm drop position",
+                         "Is ACT2 at the correct drop position?\n\n"
+                         "Confirming unlocks pick position. Any saved pick "
+                         "position is cleared."):
+            self._call(self.engine.confirm_drop_position)
 
     def _pick_start(self) -> None:
         if self._confirm("Pick position",
@@ -383,24 +380,23 @@ class Gui(QMainWindow, Ui_MainWindow):
 
         # calibration tab
         homing = seq["running"] and seq["sequence"] == "drop_actuator_homing"
-        confirmed = s["home_confirmed"]
-        if not zero or homing:
-            self._home_prompted = False
-        elif not confirmed and not faulted and not self._home_prompted and mode != "sequence":
-            self._home_prompted = True
-            QTimer.singleShot(0, self._ask_home_confirm)
-        home_text = ("HOMING" if homing else "NOT HOMED" if not zero
-                     else "HOMED" if confirmed else "CONFIRM POSITION")
-        self._set("lblHomeStageState", home_text,
-                  "active" if homing else ("clear" if zero and confirmed
-                                           else "warning"))
-        self._set("lblDroppedStageState", "N/A", "unknown")
+        confirmed = s["drop_pos_confirmed"]
+        self._set("lblHomeStageState",
+                  "HOMING" if homing else ("HOMED" if zero else "NOT HOMED"),
+                  "active" if homing else ("clear" if zero else "warning"))
+        positioning = zero and not confirmed
+        self._set("lblDroppedStageState",
+                  "CONFIRMED" if zero and confirmed
+                  else "POSITION ACT2, THEN CONFIRM" if positioning else "HOME FIRST",
+                  "clear" if zero and confirmed else ("warning" if positioning else "unknown"))
         stage_text = {"idle": "IDLE" if not pick else "SAVED", "lowering": "LOWERING TO PLATE",
                       "ready": "READY: JOG UP / SAVE", "returning": "RETURNING HOME"}[stage]
         self._set("lblPickStageState", stage_text,
                   "active" if stage != "idle" else ("clear" if pick else "unknown"))
         can_setup = not faulted and not busy
         self.btnHomeAct1.setEnabled(can_setup and mode in ("idle", "manual") and not self._jogging)
+        self.btnConfirmDroppedPosition.setEnabled(
+            can_setup and zero and mode == "idle" and stage == "idle")
         self.btnStartPickCalibration.setEnabled(
             can_setup and zero and confirmed and stage == "idle")
         self.btnJogUpAct1.setEnabled(stage == "ready" and mode == "idle" and not faulted)

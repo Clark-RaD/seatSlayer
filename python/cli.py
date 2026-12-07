@@ -9,8 +9,13 @@ from __future__ import annotations
 import time
 from debug import LiveDebug
 from engine import Engine, PICK_JOG_IN
+from sequence import RELEASE_LIFT_IN
 from funct import (
     calibrate_from_points,
+    calibrate_from_samples,
+    inches_to_ticks,
+    inches_to_units,
+    save_encoder_cal,
     extend,
     load_encoder_cal,
     retract,
@@ -26,6 +31,9 @@ class Cli:
 
     def __init__(self, engine: Engine, debug: LiveDebug | None = None) -> None:
         self.engine = engine
+        self._cal_samples: list[tuple[float, int]] = []
+        self._cal_unit = "mm"
+        self._cal_moved: int | None = None
         self.debug = debug  # shared with the GUI when main.py passes one
 
     def repl(self) -> None:
@@ -42,6 +50,7 @@ class Cli:
 
     def _print_help(self) -> None:
         """Print every command the REPL accepts."""
+        print("extend_by <inches> | retract_by <inches>   (drop actuator, measured by the encoder)")
         print("extend <actuator> [seconds]")
         print("retract <actuator> [seconds]")
         print("stop [actuator]")
@@ -51,8 +60,8 @@ class Cli:
         print("status")
         print("inputs")
         print("faults | faults reset | faults log [count]")
-        print("enc status | enc zero | enc watch [seconds] | enc move <actuator> <target_ticks> [timeout_s] | enc cal <distance> [unit]")
-        print("home_drop | confirm_home   (confirm the homed position before pick_pos)")
+        print("enc status | enc zero | enc watch [seconds] | enc move <actuator> <target_ticks> [timeout_s] | enc cal <distance> [unit] | enc cal start|point|fit|show|clear|info|verify|adjust")
+        print("home_drop | confirm_drop   (home, position ACT2, confirm_drop, then pick_pos)")
         print("pick_pos | pick_jog [inches] | pick_save | pick_abort")
         print("debug | debug on | debug off | debug watch [seconds] | debug log [count]")
         print("abort   (stop everything now, even in a sequence)")
@@ -85,10 +94,12 @@ class Cli:
                     print("homing cancelled")
                     return False
                 self.engine.start_loop(run_loop(1, "drop_actuator_homing"))
-                print("homing started; when it finishes, check the position and run confirm_home")
-            elif cmd == "confirm_home":
-                self.engine.confirm_home()
-                print("home position confirmed; pick_pos is now allowed")
+                print("homing started; when it finishes, position ACT2 and run confirm_drop")
+            elif cmd in ("extend_by", "retract_by"):
+                self._move_by(cmd, args)
+            elif cmd == "confirm_drop":
+                self.engine.confirm_drop_position()
+                print("drop position confirmed; pick_pos is now allowed")
             elif cmd == "stop_loop":
                 self.engine.request_stop_loop()
             elif cmd == "reset":
@@ -275,19 +286,19 @@ class Cli:
             timeout_s = float(args[3]) if len(args) > 3 else 15.0
             self._move_to_ticks(actuator, target_ticks, timeout_s)
 
+        elif sub == "cal" and len(args) > 1 and args[1] in (
+            "start", "point", "fit", "show", "clear", "info", "verify", "adjust"
+        ):
+            self._cal_points(args[1:], shm)
+
         elif sub == "cal":
             if len(args) < 2:
                 raise ValueError("usage: enc cal <known_distance> [unit]")
             known_distance = float(args[1])
             unit = args[2] if len(args) > 2 else "mm"
 
-            input("1) Move actuator to start mark, then press Enter to zero... ")
-            if hasattr(self.engine, "encoder_zero"):
-                self.engine.encoder_zero()
-            else:
-                shm.encoder_zero()
-                time.sleep(0.01)
-                shm.encoder_clear_ctrl()
+            # Two points: nothing is zeroed, so zero_pos_flag and offset_start survive.
+            input("1) Move actuator to start mark, then press Enter... ")
             start_ticks = shm.encoder_ticks()
 
             input(f"2) Move actuator by {known_distance} {unit}, then press Enter... ")
@@ -308,6 +319,169 @@ class Cli:
                 "usage: enc status | enc zero | enc watch [s] | "
                 "enc move <actuator> <target_ticks> [timeout_s] | enc cal <dist> [unit]"
             )
+
+    def _cal_points(self, args: list[str], shm) -> None:
+        """Multi-point encoder calibration: enc cal start | point | fit | show | clear.
+
+        Jog the drop actuator (manual jog or the GUI), measure each stop
+        against a tape or a mark, and enter the distance from the start mark.
+        Distance is positive in the extend direction. Nothing is zeroed, so
+        zero_pos_flag and offset_start are not touched. fit saves the scale.
+        """
+        sub = args[0]
+        points = self._cal_samples
+        if sub == "info":
+            self._cal_info(shm)
+        elif sub == "verify":
+            self._cal_verify(args, shm)
+        elif sub == "adjust":
+            self._cal_adjust(args)
+        elif sub == "start":
+            self._cal_unit = args[1] if len(args) > 1 else load_encoder_cal().unit
+            points.clear()
+            points.append((0.0, shm.encoder_ticks()))
+            print(f"start mark recorded at {points[0][1]} ticks; unit {self._cal_unit}")
+            print("move the actuator, measure from the start mark, then: enc cal point <distance>")
+        elif sub == "point":
+            if not points:
+                raise ValueError("run enc cal start first")
+            if len(args) < 2:
+                raise ValueError("usage: enc cal point <distance from start mark>")
+            distance = float(args[1])
+            ticks = shm.encoder_ticks()
+            points.append((distance, ticks))
+            delta = ticks - points[0][1]
+            note = f", about {delta / distance:.4f} ticks/{self._cal_unit}" if distance else ""
+            print(f"point {len(points) - 1}: {distance:g} {self._cal_unit} = {delta} ticks{note}")
+        elif sub == "show":
+            for i, (distance, ticks) in enumerate(points):
+                print(f"  {i}: {distance:g} {self._cal_unit}  {ticks} ticks")
+            if not points:
+                print("no points; run enc cal start")
+        elif sub == "clear":
+            points.clear()
+            print("calibration points cleared")
+        elif sub == "fit":
+            cal, residuals = calibrate_from_samples(points, self._cal_unit)
+            travel = max(d for d, _ in points) - min(d for d, _ in points)
+            worst = max(abs(r) for r in residuals)
+            print(f"calibrated: {cal.ticks_per_unit:.4f} ticks/{cal.unit} from {len(points)} points")
+            for i, ((distance, _), r) in enumerate(zip(points, residuals)):
+                print(f"  point {i}: {distance:g} {cal.unit}, off the line by {r:+.3f} {cal.unit}")
+            if worst > 0.02 * travel:
+                print(
+                    f"warning: worst point is {worst:.3f} {cal.unit} off ({100 * worst / travel:.1f}% of travel). "
+                    "One scale does not fit; check the encoder coupling for slip, "
+                    "or send me these points."
+                )
+            else:
+                print("fit is linear within 2% of travel.")
+            print(f"1.5 in is now {inches_to_ticks(1.5)} ticks. Check it on the machine with: enc cal verify 1.5")
+
+    def _cal_info(self, shm) -> None:
+        """Show what the saved scale means in ticks, and what the cycle will do with it."""
+        cal = load_encoder_cal()
+        now = shm.encoder_ticks()
+        print(f"scale: {cal.ticks_per_unit:.4f} ticks/{cal.unit}  calibrated: {cal.calibrated}")
+        print(f"1.0 in = {inches_to_ticks(1.0, cal)} ticks   1.5 in = {inches_to_ticks(1.5, cal)} ticks")
+        print(f"encoder now: {now} ticks ({ticks_to_distance(now, cal):.3f} {cal.unit})")
+        offset = self.engine.offset_start
+        if offset is None:
+            print("offset_start: not set")
+        else:
+            lift = inches_to_ticks(-RELEASE_LIFT_IN, cal)
+            print(f"offset_start: {offset} ticks")
+            print(f"cycle lift target: {offset + lift} ticks ({RELEASE_LIFT_IN} in above offset_start)")
+        if cal.ticks_per_unit < 0:
+            print("note: the scale is negative, so the encoder counts DOWN as the actuator extends")
+
+    def _move_by(self, cmd: str, args: list[str]) -> None:
+        """extend_by / retract_by <inches>: move the drop actuator by the encoder.
+
+        Use it to check the encoder scale against a tape before a cycle: mark
+        the plate, run it, measure. abort stops it. A fault stops it too.
+        """
+        if not args:
+            raise ValueError(f"usage: {cmd} <inches>")
+        inches = float(args[0])
+        if inches <= 0:
+            raise ValueError("distance must be greater than zero")
+        signed = inches if cmd == "extend_by" else -inches
+        cal = load_encoder_cal()
+        shm = self._get_shm()
+        planned = inches_to_ticks(signed, cal)
+        print(f"{cmd} {inches:g} in = {planned:+d} ticks at {cal.ticks_per_unit:.4f} ticks/{cal.unit}")
+        if signed > 0:
+            answer = input("Caution: the drop actuator will extend. Keep clear. (Y/N) ").strip().lower()
+            if answer != "y":
+                print("cancelled")
+                return
+        start = shm.encoder_ticks()
+        self.engine.move_by(signed)
+        deadline = time.monotonic() + 16.0
+        try:
+            while self.engine.state()["mode"] == "manual" and time.monotonic() < deadline:
+                time.sleep(0.05)
+        except KeyboardInterrupt:
+            self.engine.abort()  # Ctrl-C stops the move
+            print("stopped")
+        moved = shm.encoder_ticks() - start
+        print(f"done: the encoder moved {moved:+d} ticks ({ticks_to_distance(moved, cal):+.3f} {cal.unit}), planned {planned:+d}")
+        if self.engine.faults.any():
+            print("a fault stopped it: " + ", ".join(f.code for f in self.engine.faults.active()))
+        elif planned and moved * planned < 0:
+            print("WRONG DIRECTION: the encoder counted the opposite way; see enc cal adjust")
+        if cmd == "retract_by":
+            self._cal_moved = moved
+        print("measure the real travel with a tape; if it differs, retract_by then: enc cal adjust <measured inches>")
+
+    def _cal_verify(self, args: list[str], shm) -> None:
+        """Retract the drop actuator by the encoder and compare with a tape measure.
+
+        enc cal verify [inches]   (default 1.5, the cycle's lift)
+        Mark the plate (or measure from a fixed point) first. After the move,
+        measure the real travel and run: enc cal adjust <measured inches>.
+        """
+        inches = float(args[1]) if len(args) > 1 else RELEASE_LIFT_IN
+        cal = load_encoder_cal()
+        expected = inches_to_ticks(-inches, cal)
+        print(f"scale {cal.ticks_per_unit:.4f} ticks/{cal.unit}: {inches:g} in = {abs(expected)} ticks")
+        input("Mark where the actuator is now, keep clear, then press Enter to retract it... ")
+        start = shm.encoder_ticks()
+        self.engine.move_by(-inches)
+        deadline = time.monotonic() + 16.0
+        while self.engine.state()["mode"] == "manual" and time.monotonic() < deadline:
+            time.sleep(0.05)
+        moved = shm.encoder_ticks() - start
+        self._cal_moved = moved
+        print(f"retracted: the encoder moved {moved} ticks (planned {expected})")
+        if self.engine.faults.any():
+            print("a fault stopped it: " + ", ".join(f.code for f in self.engine.faults.active()))
+            print("the encoder is counting the wrong way for this scale. After faults reset, "
+                  "measure the travel and run enc cal adjust <inches>")
+        elif expected and moved * expected < 0:
+            print("WRONG DIRECTION: the encoder counted the opposite way. enc cal adjust will fix the sign.")
+        print("Now measure how far it really moved, then run: enc cal adjust <measured inches>")
+
+    def _cal_adjust(self, args: list[str]) -> None:
+        """Set the scale from the last verify move: enc cal adjust <measured inches>.
+
+        The verify move was a retract, so the measured travel is toward the
+        top. The sign of the scale follows from the real direction of the ticks.
+        """
+        if len(args) < 2:
+            raise ValueError("usage: enc cal adjust <measured inches>")
+        if self._cal_moved is None or self._cal_moved == 0:
+            raise ValueError("run enc cal verify first (the encoder did not move)")
+        measured = float(args[1])
+        if measured <= 0:
+            raise ValueError("measured travel must be greater than zero")
+        cal = load_encoder_cal()
+        measured_units = inches_to_units(measured, cal.unit)
+        new = save_encoder_cal(self._cal_moved / -measured_units, cal.unit)
+        print(f"scale set to {new.ticks_per_unit:.4f} ticks/{new.unit} "
+              f"({self._cal_moved} ticks for {measured:g} in)")
+        print(f"1.5 in is now {inches_to_ticks(1.5, new)} ticks. Run enc cal verify 1.5 to check.")
 
     def _move_to_ticks(self, actuator: str, target_ticks: int, timeout_s: float) -> None:
         """Jog actuator toward target_ticks and stop immediately upon arrival."""
