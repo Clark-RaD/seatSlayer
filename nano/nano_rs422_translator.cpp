@@ -1,56 +1,119 @@
-// Actuator Hall Inputs (Hardware Interrupt Pins on Uno R3 / 5V Nano)
-const uint8_t HALL_A_IN = 2; // PORTD bit 2 (PD2)
-const uint8_t HALL_B_IN = 3; // PORTD bit 3 (PD3)
+// Hall -> RS-422 translator, FILTERED (debounced) build.  NOT compiled or run
+// on hardware by the author -- flash it and check the serial output.
+//
+// Hall A/B in on D2/D3, A, /A, B, /B out on D4..D7 (same pins as before).
+// Instead of reacting to every pin-change interrupt, this polls the two inputs
+// and only accepts a new level after it has stayed the same for STABLE_US.
+// Chatter shorter than that is ignored and counted in "glitch".
+//
+// Serial 115200, row every 250 ms:  pos fwd rev invalid glitch dpos A B
+// Send 'r' to zero the counters.
+//
+// Tuning: STABLE_US must be shorter than the real gap between A and B edges
+// (about 400 us at the fastest, so 100-200 is safe) and longer than the chatter.
+// If "glitch" stays 0 and the WAGO still undercounts, noise is not the cause.
 
-// Differential RS-422 Outputs to WAGO 750-631/000-004
-const uint8_t WAGO_A_OUT     = 4; // PORTD bit 4 (PD4)
-const uint8_t WAGO_A_INV_OUT = 5; // PORTD bit 5 (PD5)
-const uint8_t WAGO_B_OUT     = 6; // PORTD bit 6 (PD6)
-const uint8_t WAGO_B_INV_OUT = 7; // PORTD bit 7 (PD7)
+#include <Arduino.h>
 
-void updateOutputs() {
-  // Read current state of Pin 2 (A) and Pin 3 (B) directly from PIND register
-  uint8_t stateA = (PIND >> PD2) & 0x01;
-  uint8_t stateB = (PIND >> PD3) & 0x01;
+#define STABLE_US 150UL
 
-  // Build output mask for Pins 4, 5, 6, 7 while preserving Pins 0..3
-  uint8_t outBits = 0;
+// Set to 1 to swap the A and B outputs, which reverses the count direction the
+// 750-631 sees. Use it if extend counts negative in the WAGO.
+#define SWAP_AB 1
 
-  if (stateA) {
-    outBits |= (1 << PD4); // A  = HIGH (5V)
-  } else {
-    outBits |= (1 << PD5); // /A = HIGH (5V)
-  }
+int32_t  posX4 = 0;
+uint32_t fwdCount = 0, revCount = 0, invalidCount = 0, glitchCount = 0;
 
-  if (stateB) {
-    outBits |= (1 << PD6); // B  = HIGH (5V)
-  } else {
-    outBits |= (1 << PD7); // /B = HIGH (5V)
-  }
+// Index (prev<<2)|new, A is bit 1, B is bit 0. +1 fwd, -1 rev, 2 invalid.
+static const int8_t QDEC[16] = {
+   0, -1, +1,  2,
+  +1,  0,  2, -1,
+  -1,  2,  0, +1,
+   2, +1, -1,  0
+};
 
-  // Atomically update Pins 4-7 in one clock cycle
-  PORTD = (PORTD & 0x0F) | outBits;
+static inline void setPair(uint8_t hiPin, uint8_t loPin, bool level) {
+  uint8_t mask = _BV(hiPin) | _BV(loPin);
+  PORTD = (PORTD & ~mask) | (level ? _BV(hiPin) : _BV(loPin));
+}
+
+// Channel 0 is the D2 input, channel 1 the D3 input.
+static inline void driveCh(uint8_t ch, uint8_t level) {
+#if SWAP_AB
+  if (ch == 0) setPair(PD6, PD7, level); else setPair(PD4, PD5, level);
+#else
+  if (ch == 0) setPair(PD4, PD5, level); else setPair(PD6, PD7, level);
+#endif
+}
+
+static uint8_t stableLvl[2];     // accepted level of A (0) and B (1)
+static uint8_t candLvl[2];       // last raw level seen
+static uint32_t candSince[2];    // when the raw level last changed
+static uint8_t prevState;
+
+static inline uint8_t rawLevel(uint8_t ch) {
+  return (PIND >> (ch == 0 ? PD2 : PD3)) & 1;
 }
 
 void setup() {
-  // Enable internal pull-up resistors for open-collector (NPN) Hall sensors
-  pinMode(HALL_A_IN, INPUT_PULLUP);
-  pinMode(HALL_B_IN, INPUT_PULLUP);
+  DDRD |= 0xF0;
+  DDRD &= ~(_BV(PD2) | _BV(PD3));
+  PORTD |= _BV(PD2) | _BV(PD3);          // internal pull-ups; add 2.2k-4.7k external
 
-  // Set differential output pins
-  pinMode(WAGO_A_OUT, OUTPUT);
-  pinMode(WAGO_A_INV_OUT, OUTPUT);
-  pinMode(WAGO_B_OUT, OUTPUT);
-  pinMode(WAGO_B_INV_OUT, OUTPUT);
+  uint32_t now = micros();
+  for (uint8_t c = 0; c < 2; c++) {
+    stableLvl[c] = candLvl[c] = rawLevel(c);
+    candSince[c] = now;
+  }
+  driveCh(0, stableLvl[0]);
+  driveCh(1, stableLvl[1]);
+  prevState = (stableLvl[0] << 1) | stableLvl[1];
 
-  // Set initial output state to match resting Hall sensor state
-  updateOutputs();
+  Serial.begin(115200);
+  Serial.println(F("hall translator FILTERED: pos fwd rev invalid glitch dpos/250ms A B"));
+}
 
-  // Trigger immediately on any rising or falling edge
-  attachInterrupt(digitalPinToInterrupt(HALL_A_IN), updateOutputs, CHANGE);
-  attachInterrupt(digitalPinToInterrupt(HALL_B_IN), updateOutputs, CHANGE);
+static void poll() {
+  uint32_t now = micros();
+  for (uint8_t c = 0; c < 2; c++) {
+    uint8_t v = rawLevel(c);
+    if (v != candLvl[c]) {
+      if (v == stableLvl[c]) glitchCount++;   // went back before being accepted
+      candLvl[c] = v;
+      candSince[c] = now;
+    } else if (v != stableLvl[c] && (uint32_t)(now - candSince[c]) >= STABLE_US) {
+      stableLvl[c] = v;
+      driveCh(c, v);
+      uint8_t s = (stableLvl[0] << 1) | stableLvl[1];
+      int8_t t = QDEC[(prevState << 2) | s];
+      if (t == 2) invalidCount++;
+      else if (t > 0) { fwdCount++; posX4++; }
+      else if (t < 0) { revCount++; posX4--; }
+      prevState = s;
+    }
+  }
 }
 
 void loop() {
-  // Everything runs in hardware interrupts; main loop remains free
+  static uint32_t last = 0;
+  static int32_t lastPos = 0;
+
+  poll();
+
+  if (Serial.available() && Serial.read() == 'r') {
+    posX4 = 0; fwdCount = revCount = invalidCount = glitchCount = 0; lastPos = 0;
+  }
+
+  if (millis() - last >= 250) {
+    last += 250;
+    Serial.print(posX4);        Serial.print(' ');
+    Serial.print(fwdCount);     Serial.print(' ');
+    Serial.print(revCount);     Serial.print(' ');
+    Serial.print(invalidCount); Serial.print(' ');
+    Serial.print(glitchCount);  Serial.print(' ');
+    Serial.print(posX4 - lastPos); Serial.print(' ');
+    Serial.print(stableLvl[0]); Serial.print(' ');
+    Serial.println(stableLvl[1]);
+    lastPos = posX4;
+  }
 }
