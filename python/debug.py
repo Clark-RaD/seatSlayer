@@ -143,6 +143,8 @@ class LiveDebug:
             out.append(("mode", f"{old['mode']} -> {new['mode']}"))
 
         a, b = old["sequence"], new["sequence"]
+        enc = new["encoder"]
+        where = f"  @ {enc['total_ticks']} ticks ({enc['distance']:.3f} {enc['unit']})"
         if b["running"] and (not a["running"] or a["sequence"] != b["sequence"]):
             out.append(("phase", f"sequence {b['sequence']} started ({b['cycles']} cycle(s))"))
         if b["running"]:
@@ -154,10 +156,10 @@ class LiveDebug:
                 else:
                     out.append((
                         "phase",
-                        f"{b['phase_id']} {b['phase_name']}  cycle {b['current_n'] + 1}/{b['cycles']}",
+                        f"{b['phase_id']} {b['phase_name']}  cycle {b['current_n'] + 1}/{b['cycles']}{where}",
                     ))
         elif a["running"]:
-            out.append(("phase", f"sequence {a['sequence']} ended ({b['current_n']} cycle(s) complete)"))
+            out.append(("phase", f"sequence {a['sequence']} ended ({b['current_n']} cycle(s) complete){where}"))
 
         for name, state in new["outputs"].items():
             if old["outputs"].get(name) != state:

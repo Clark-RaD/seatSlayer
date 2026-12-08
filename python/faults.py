@@ -29,6 +29,7 @@ ZERO_POS_FLAG_FALSE = "zero_pos_flag_false"
 DROP_HOME_TIMEOUT = "drop_home_timeout"
 DROP_LIFT_OVERTRAVEL = "drop_lift_overtravel"
 ENCODER_DIRECTION = "encoder_direction"
+ENGINE_ERROR = "engine_error"
 
 FAULT_TEXT = {
     MAGNET_PLATE_TIMEOUT: (
@@ -50,6 +51,9 @@ FAULT_TEXT = {
     ENCODER_DIRECTION: (
         "encoder counted the wrong way during a retract; the sign of "
         "ticks_per_unit is probably wrong (run enc cal verify)"
+    ),
+    ENGINE_ERROR: (
+        "the engine clock raised an error; every output was forced off (see the terminal)"
     ),
     DROP_HOME_TIMEOUT: (
         "drop actuator did not reach the home switch before the return-home timeout"

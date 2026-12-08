@@ -13,8 +13,9 @@ from __future__ import annotations
 import os
 import threading
 import time
+import traceback
 
-from faults import ENCODER_DIRECTION, PICK_POS_FLAG_FALSE, ZERO_POS_FLAG_FALSE, Faults
+from faults import ENCODER_DIRECTION, ENGINE_ERROR, PICK_POS_FLAG_FALSE, ZERO_POS_FLAG_FALSE, Faults
 from funct import (
     ACTUATORS,
     OUTPUTS,
@@ -131,9 +132,29 @@ class Engine:
 
     def _clock(self) -> None:
         """Call tick() until shutdown clears the flag."""
+        reported = False
         while self._alive.is_set():
-            self.tick()
+            try:
+                self.tick()
+            except Exception:  # noqa: BLE001 (a bug must not leave an output on)
+                if not reported:
+                    traceback.print_exc()
+                    reported = True
+                self._clock_failed()
             time.sleep(TICK_S)
+
+    def _clock_failed(self) -> None:
+        """A tick raised. Force every output off and fault, so the actuator stops.
+
+        Without this, an exception ends the clock thread with the last
+        outputs still on and nothing left to stop them.
+        """
+        try:
+            with self._lock:
+                if self._mode != "fault":
+                    self._trip(ENGINE_ERROR)
+        except Exception:  # noqa: BLE001
+            self._io.stop()
 
     def _apply(self, call: Actuation) -> None:
         """Merge one checked call into the stored image and write it.

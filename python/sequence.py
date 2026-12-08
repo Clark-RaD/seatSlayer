@@ -9,7 +9,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from faults import MAGNET_PLATE_TIMEOUT, DROP_RETRACT_TIMEOUT, DROP_HOME_TIMEOUT
+from faults import (
+    MAGNET_PLATE_TIMEOUT,
+    DROP_RETRACT_TIMEOUT,
+    DROP_HOME_TIMEOUT,
+    DROP_LIFT_OVERTRAVEL,
+)
 from funct import Actuation, extend, retract, stop
 
 # Phase times for this sequence. Change these here, not in run_loop().
@@ -50,6 +55,11 @@ class Phase:
     is the extend direction, so a negative offset is toward the top. The
     engine will not start a sequence whose reference has not been saved.
 
+    fault_on_input is (input name, value, fault code). If that input reaches
+    that value during the phase, the sequence faults at once. It is a
+    physical limit that does not depend on the encoder: the lift in
+    drop_cycle_guarded faults if the home switch closes.
+
     until_ticks ends the phase when raw unwrapped 750-631 ticks reach
     target (or relative delta when distance_mode is "rel"), independent of
     calibration. until_s still acts as the hard safety timeout.
@@ -67,6 +77,7 @@ class Phase:
     fault_on_timeout: str | None = None
     until_ref: str | None = None
     until_ref_offset_in: float = 0.0
+    fault_on_input: tuple[str, int, str] | None = None
 
 
 @dataclass(frozen=True)
@@ -208,7 +219,8 @@ def drop_cycle_guarded() -> Sequence:
                 Phase("1.d", "retract_to_release", retract("drop"),
               until_s=RETRACT_TIMEOUT_S,
               until_ref="offset_start", until_ref_offset_in=-RELEASE_LIFT_IN,
-              fault_on_timeout=DROP_RETRACT_TIMEOUT),
+              fault_on_timeout=DROP_RETRACT_TIMEOUT,
+              fault_on_input=("home_switch", 1, DROP_LIFT_OVERTRAVEL)),
         Phase("1.e", "hold_at_drop_height", stop("drop"), until_s=DROP_DELAY_S),
         Phase("1.f", "release", stop(), until_s=0.1),
     )
