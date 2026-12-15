@@ -24,7 +24,7 @@ RETRACT_S = 1.0
 EXTEND_TIMEOUT_S = 30.0  # drop_cycle_guarded: SW1 must close within this
 RETRACT_TIMEOUT_S = 15.0  # drop_cycle_guarded: the lift must finish within this
 RELEASE_LIFT_IN = 1.5  # drop_cycle_guarded: lift this far above offset_start
-DROP_DELAY_S = 5.0  # drop_cycle_guarded: hold at the drop height before releasing
+DROP_DELAY_S = 1.0  # drop_cycle_guarded: hold at the drop height before releasing
 HOME_TIMEOUT_S = 30.0  # drop_return_home: the home switch must close within this
 
 
