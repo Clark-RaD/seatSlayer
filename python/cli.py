@@ -62,7 +62,7 @@ class Cli:
         print("faults | faults reset | faults log [count]")
         print("enc status | enc zero | enc watch [seconds] | enc move <actuator> <target_ticks> [timeout_s] | enc cal <distance> [unit] | enc cal start|point|fit|show|clear|info|verify|adjust")
         print("home_drop | confirm_drop   (home, position ACT2, confirm_drop, then pick_pos)")
-        print("pick_pos | pick_jog [inches] | pick_save | pick_abort")
+        print("pick_pos | pick_jog [inches] (negative = down) | pick_save | pick_abort")
         print("debug | debug on | debug off | debug watch [seconds] | debug log [count]")
         print("abort   (stop everything now, even in a sequence)")
         print("set_input <name> <0|1>   (mock only)")
@@ -146,7 +146,8 @@ class Cli:
         magnet. Returns at once, so status, set_input, faults and debug keep
         working while it lowers. The engine owns the step, so the GUI's
         pick buttons drive the same thing. Then:
-          pick_jog [inches]  retract a small step (repeat until no slack)
+          pick_jog [inches]  retract a small step (repeat until no slack);
+                             a negative number jogs down to undo an overshoot
           pick_save          no slack: save offset_start, magnet off, drop returns home
           pick_abort         stop and leave offset_start as it was
         """
@@ -159,12 +160,12 @@ class Cli:
             return
         self.engine.pick_start()
         print("lowering to the plate. Use status or debug to watch; when the magnet is on:")
-        print("  pick_jog [inches] | pick_save | pick_abort   (abort = stop everything now)")
+        print("  pick_jog [inches] (negative = down) | pick_save | pick_abort   (abort = stop everything now)")
 
     def _pick_jog(self, args: list[str]) -> None:
         step = float(args[0]) if args else PICK_JOG_IN
         self.engine.pick_jog(step)
-        print(f"jogging up {step:g} in")
+        print(f"jogging {'up' if step > 0 else 'down'} {abs(step):g} in")
 
     def _pick_save(self) -> None:
         ticks = self.engine.pick_save()

@@ -42,6 +42,8 @@ TICK_S = 0.02
 # gives up (stops) after PICK_JOG_TIMEOUT_S if the encoder has not moved.
 PICK_JOG_IN = 0.1
 PICK_JOG_TIMEOUT_S = 5.0
+# A down jog stops this many ticks short of the plate contact position.
+PICK_CONTACT_TOLERANCE_TICKS = 5
 
 # Drop Cycle Guarded.pdf: a fault sets zero_pos_flag and pick_pos_flag FALSE,
 # so the operator must home and set the pick position again after a fault.
@@ -87,6 +89,7 @@ class Engine:
         self._active_sequence: str | None = None
         # pick_stage: idle, lowering, ready (jog and save), returning.
         self._pick_stage = "idle"
+        self._pick_contact: int | None = None  # encoder ticks where SW1 closed
         self._step: dict | None = None  # a distance-limited jog in progress
         self._image = [0 for _ in OUTPUTS]
         self._mode = "idle"
@@ -318,8 +321,10 @@ class Engine:
             self._drop_pos_confirmed = False  # drop position is set again after a home
         elif name == "drop_pick_approach":
             self._pick_stage = "ready"
+            self._pick_contact = self._io.encoder_ticks()  # the lowest a jog may go
         elif name == "drop_return_home":
             self._pick_stage = "idle"
+            self._pick_contact = None
 
     def abort(self) -> None:
         """Stop everything now: end any running sequence and force outputs off.
@@ -414,16 +419,34 @@ class Engine:
             raise RuntimeError("wait for the current move to finish")
 
     def pick_jog(self, step_in: float = PICK_JOG_IN) -> None:
-        """Retract the drop actuator step_in inches (measured by the encoder).
+        """Jog the drop actuator step_in inches (measured by the encoder).
+
+        Positive retracts (takes slack out). Negative extends again, to undo an
+        overshoot, but never below the plate: the jog is cut short at the
+        position where SW1 closed, so a down jog cannot push the plate or
+        compress the spring.
 
         Starts the move and returns. tick() stops it at the target, or after
         PICK_JOG_TIMEOUT_S if the encoder does not get there.
         """
-        if step_in <= 0:
-            raise ValueError("step must be greater than zero")
+        if step_in == 0:
+            raise ValueError("step cannot be zero")
         with self._lock:
             self._pick_ready()
-            self._start_step(-step_in, PICK_JOG_TIMEOUT_S)
+            if step_in > 0:
+                self._start_step(-step_in, PICK_JOG_TIMEOUT_S)
+                return
+            cal = load_encoder_cal()
+            if not cal.calibrated:
+                raise RuntimeError("encoder is not calibrated; run 'enc cal' first")
+            room = 0
+            if self._pick_contact is not None:
+                room = self._pick_contact - self._io.encoder_ticks()
+            if room <= PICK_CONTACT_TOLERANCE_TICKS:
+                raise RuntimeError("already at the plate; cannot jog down any further")
+            want = inches_to_ticks(-step_in, cal)  # ticks this jog would extend
+            down_in = -step_in if want <= room else -step_in * room / want
+            self._start_step(down_in, PICK_JOG_TIMEOUT_S)
 
     def move_by(self, inches: float, timeout_s: float = 15.0) -> None:
         """Move the drop actuator `inches` by the encoder: + extends, - retracts.

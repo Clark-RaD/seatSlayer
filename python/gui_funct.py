@@ -10,6 +10,7 @@ Widget -> engine map (the full table is in the PR description):
   btnConfirmDroppedPosition engine.confirm_drop_position(); START PICK waits for it
   btnStartPickCalibration   engine.pick_start()
   btnJogUpAct1              engine.pick_jog(spinPickJogIncrement)
+  btnJogDownAct1            engine.pick_jog(-spinPickJogIncrement); added in code, not in ui/gui.py
   btnSavePickPosition       engine.pick_save()
   btnCancelSetup, btnStopAllMotion, Esc   engine.abort()
   btnStartLoop              engine.start_loop(run_loop(cycles, "drop_cycle_guarded", gap_s))
@@ -135,6 +136,7 @@ class Gui(QMainWindow, Ui_MainWindow):
         self._history_page = 0
         self._flash_on = False
         self.setupUi(self)
+        self._add_jog_down_button()
         self._last_tab = self.tabWidgetMain.currentIndex()
 
         self.debug_window = DebugWindow(self.debug, self)
@@ -151,6 +153,23 @@ class Gui(QMainWindow, Ui_MainWindow):
         self._refresh()
 
     # ----- wiring -------------------------------------------------------
+
+    def _add_jog_down_button(self) -> None:
+        """ACT1 EXTEND STEP: undo an overshoot while taking the slack out.
+
+        ui/gui.py is generated, so the button is made here and placed under
+        ACT1 RETRACT STEP. It copies that button's size and style.
+        """
+        up = self.btnJogUpAct1
+        self.btnJogDownAct1 = QPushButton("ACT1 EXTEND STEP", self.groupPickCalibration)
+        self.btnJogDownAct1.setObjectName("btnJogDownAct1")
+        self.btnJogDownAct1.setEnabled(False)
+        self.btnJogDownAct1.setMinimumSize(up.minimumSize())
+        self.btnJogDownAct1.setToolTip(
+            "One guarded incremental extend, to undo a retract overshoot. "
+            "Stops at the plate; never goes below where SW1 closed.")
+        index = self.layoutPickCalibration.indexOf(up)
+        self.layoutPickCalibration.insertWidget(index + 1, self.btnJogDownAct1)
 
     def _build_debug_access(self) -> None:
         """F12 and a menubar action open the debug window."""
@@ -180,6 +199,9 @@ class Gui(QMainWindow, Ui_MainWindow):
         self.btnStartPickCalibration.clicked.connect(self._pick_start)
         self.btnJogUpAct1.clicked.connect(
             lambda: self._call(self.engine.pick_jog, self.spinPickJogIncrement.value())
+        )
+        self.btnJogDownAct1.clicked.connect(
+            lambda: self._call(self.engine.pick_jog, -self.spinPickJogIncrement.value())
         )
         self.btnSavePickPosition.clicked.connect(self._pick_save)
 
@@ -400,6 +422,7 @@ class Gui(QMainWindow, Ui_MainWindow):
         self.btnStartPickCalibration.setEnabled(
             can_setup and zero and confirmed and stage == "idle")
         self.btnJogUpAct1.setEnabled(stage == "ready" and mode == "idle" and not faulted)
+        self.btnJogDownAct1.setEnabled(stage == "ready" and mode == "idle" and not faulted)
         self.btnSavePickPosition.setEnabled(stage == "ready" and mode == "idle" and not faulted)
         self.btnCancelSetup.setEnabled(busy or stage != "idle")
 
