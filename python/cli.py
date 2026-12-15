@@ -54,6 +54,7 @@ class Cli:
         print("extend <actuator> [seconds]")
         print("retract <actuator> [seconds]")
         print("stop [actuator]")
+        print("magnet on | magnet off   (holds until turned off; no timeout)")
         print("run <cycles> <sequence> [gap]")
         print("stop_loop")
         print("reset")
@@ -64,7 +65,7 @@ class Cli:
         print("home_drop | confirm_drop   (home, position ACT2, confirm_drop, then pick_pos)")
         print("pick_pos | pick_jog [inches] (negative = down) | pick_save | pick_abort")
         print("debug | debug on | debug off | debug watch [seconds] | debug log [count]")
-        print("abort   (stop everything now, even in a sequence)")
+        print("abort   (stop everything now, even in a sequence; an energized magnet stays on)")
         print("set_input <name> <0|1>   (mock only)")
         print("help")
         print("quit")
@@ -100,6 +101,8 @@ class Cli:
             elif cmd == "confirm_drop":
                 self.engine.confirm_drop_position()
                 print("drop position confirmed; pick_pos is now allowed")
+            elif cmd == "magnet":
+                self._magnet(args)
             elif cmd == "stop_loop":
                 self.engine.request_stop_loop()
             elif cmd == "reset":
@@ -161,6 +164,20 @@ class Cli:
         self.engine.pick_start()
         print("lowering to the plate. Use status or debug to watch; when the magnet is on:")
         print("  pick_jog [inches] (negative = down) | pick_save | pick_abort   (abort = stop everything now)")
+
+    def _magnet(self, args: list[str]) -> None:
+        if len(args) != 1 or args[0] not in ("on", "off"):
+            print("usage: magnet on | magnet off")
+        elif args[0] == "on":
+            self.engine.magnet_on()
+            print("magnet ON. It stays on until 'magnet off' (abort and faults leave it on).")
+        else:
+            answer = input("De-energize the magnet? A held weight will drop. (Y/N) ").strip().lower()
+            if answer != "y":
+                print("magnet left as it is")
+                return
+            self.engine.magnet_off()
+            print("magnet OFF")
 
     def _pick_jog(self, args: list[str]) -> None:
         step = float(args[0]) if args else PICK_JOG_IN

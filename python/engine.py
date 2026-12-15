@@ -205,6 +205,50 @@ class Engine:
             self._apply(call)
             return call
 
+    def magnet_on(self) -> None:
+        """Energize the magnet by hand. It stays on until magnet_off().
+
+        There is no timeout: the call carries no duration and is not stored as
+        the manual hold, so neither tick() nor a later jog can clear it. Stop
+        All and a fault leave it on too; only magnet_off() de-energizes it, so
+        a lifted weight is not dropped by a timer, a stop or a fault. Refused during a sequence or the pick step,
+        which drive the magnet themselves.
+        """
+        with self._lock:
+            if self._faults.any():
+                raise RuntimeError(self._fault_message())
+            self._magnet_manual_ok()
+            self._apply(extend("magnet"))
+
+    def magnet_off(self) -> None:
+        """De-energize the magnet by hand. A held weight drops."""
+        with self._lock:
+            self._magnet_manual_ok()
+            self._apply(stop("magnet"))
+
+    def magnet_is_on(self) -> bool:
+        with self._lock:
+            return self._magnet_energized()
+
+    def _stop_motion(self) -> None:
+        """Force every terminal off except the magnet's, which stays as it is.
+
+        Used by abort() and a fault. A lifted weight is not dropped by Stop All
+        or a fault; only magnet_off() (or the pick save) de-energizes the
+        magnet. Lock held.
+        """
+        keep = ACTUATORS["magnet"]["extend"]
+        bits = tuple(None if channel == keep else 0 for channel in OUTPUTS)
+        self._apply(Actuation("stop", (), None, bits))
+
+    def _magnet_energized(self) -> bool:
+        return bool(self._image[OUTPUTS.index(ACTUATORS["magnet"]["extend"])])
+
+    def _magnet_manual_ok(self) -> None:
+        """Raise RuntimeError if a sequence or the pick step owns the magnet. Lock held."""
+        if self._mode == "sequence" or self._pick_stage != "idle":
+            raise RuntimeError("a sequence or the pick step is running; use its own controls")
+
     def start_loop(self, request: LoopRequest) -> None:
         """Start a LoopRequest. Do not build the sequence here.
 
@@ -218,6 +262,10 @@ class Engine:
         with self._lock:
             if self._faults.any():
                 raise RuntimeError(self._fault_message())
+            if self._pick_stage == "idle" and self._magnet_energized():
+                # A sequence ends by clearing every output, which would drop
+                # the weight. Turn the magnet off on purpose first.
+                raise RuntimeError("the magnet is on; turn it off before starting a sequence")
             self._check_zero(request.sequence)
             self._check_refs(sequence)
             ticks = self._io.encoder_ticks()
@@ -329,13 +377,16 @@ class Engine:
     def abort(self) -> None:
         """Stop everything now: end any running sequence and force outputs off.
 
+        The magnet is the exception: if it is energized it stays energized, so
+        Stop All does not drop a held weight. Turn it off with magnet_off().
+
         This is the way out of a sequence in progress. actuate() refuses a
         manual command during a sequence, and request_stop_loop() only lets
         the current cycle finish.
         """
         with self._lock:
             self._sequencer.abort()
-            self._apply(stop())
+            self._stop_motion()
             self._hold = None
             self._hold_started = None
             self._step = None
@@ -531,13 +582,13 @@ class Engine:
             return ticks
 
     def _trip(self, code: str) -> None:
-        """Raise a fault, force every output off, and block new motion.
+        """Raise a fault, force every output off but the magnet, and block new motion.
 
         Called with the lock held. The mode becomes "fault" until
         reset_faults() clears it.
         """
         self._faults.raise_fault(code)
-        self._apply(stop())
+        self._stop_motion()
         self._hold = None
         self._hold_started = None
         self._step = None

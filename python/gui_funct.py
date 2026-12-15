@@ -17,6 +17,7 @@ Widget -> engine map (the full table is in the PR description):
   btnStopLoop               engine.request_stop_loop()
   btnResetCycles            engine.reset_count()
   btnJogExtend/Retract      engine.actuate(extend/retract("drop")) while held
+  btnMagnetOn/Off           engine.magnet_on()/magnet_off(); added in code, not in ui/gui.py
   btnResetFaults            engine.reset_faults()
   F12 / Debug menu          DebugWindow (LiveDebug)
 
@@ -33,6 +34,8 @@ from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QAction, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
+    QGroupBox,
+    QLabel,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
@@ -137,6 +140,7 @@ class Gui(QMainWindow, Ui_MainWindow):
         self._flash_on = False
         self.setupUi(self)
         self._add_jog_down_button()
+        self._add_magnet_controls()
         self._last_tab = self.tabWidgetMain.currentIndex()
 
         self.debug_window = DebugWindow(self.debug, self)
@@ -171,6 +175,37 @@ class Gui(QMainWindow, Ui_MainWindow):
         index = self.layoutPickCalibration.indexOf(up)
         self.layoutPickCalibration.insertWidget(index + 1, self.btnJogDownAct1)
 
+    def _add_magnet_controls(self) -> None:
+        """MAGNET group on the MANUAL JOG tab (ui/gui.py is generated, so it is built here).
+
+        ON holds until OFF is pressed: there is no timer, and releasing the
+        button, changing tabs or losing focus does not touch it.
+        """
+        box = QGroupBox("MAGNET", self.groupManualControl)
+        layout = QVBoxLayout(box)
+        layout.setSpacing(12)
+        layout.setContentsMargins(12, 12, 12, 12)
+        self.btnMagnetOn = QPushButton("MAGNET ON", box)
+        self.btnMagnetOff = QPushButton("MAGNET OFF", box)
+        for button in (self.btnMagnetOn, self.btnMagnetOff):
+            button.setEnabled(False)
+            button.setMinimumSize(150, 100)
+            layout.addWidget(button)
+        self.btnMagnetOn.setToolTip("Energize the magnet. Stays on until MAGNET OFF; no timeout.")
+        self.btnMagnetOff.setToolTip("De-energize the magnet. A held weight will drop.")
+        self.lblManualMagnetState = QLabel("UNKNOWN", box)
+        self.lblManualMagnetState.setAlignment(Qt.AlignCenter)
+        self.lblManualMagnetState.setMinimumSize(120, 45)
+        self.lblManualMagnetState.setProperty("uiRole", "status")
+        self.lblManualMagnetState.setProperty("statusLevel", "unknown")
+        layout.addWidget(self.lblManualMagnetState)
+        self.horizontalLayoutManual.addWidget(box)
+
+    def _magnet_off(self) -> None:
+        if self._confirm("De-energize magnet",
+                         "Turn the magnet off? A weight it is holding will drop."):
+            self._call(self.engine.magnet_off)
+
     def _build_debug_access(self) -> None:
         """F12 and a menubar action open the debug window."""
         action = QAction("Live debug", self)
@@ -204,6 +239,9 @@ class Gui(QMainWindow, Ui_MainWindow):
             lambda: self._call(self.engine.pick_jog, -self.spinPickJogIncrement.value())
         )
         self.btnSavePickPosition.clicked.connect(self._pick_save)
+
+        self.btnMagnetOn.clicked.connect(lambda: self._call(self.engine.magnet_on))
+        self.btnMagnetOff.clicked.connect(self._magnet_off)
 
         self.btnJogExtend.pressed.connect(lambda: self._jog(extend))
         self.btnJogRetract.pressed.connect(lambda: self._jog(retract))
@@ -255,11 +293,12 @@ class Gui(QMainWindow, Ui_MainWindow):
     def _abort(self) -> None:
         """STOP ALL MOTION: every output off now, sequence and pick step ended.
 
-        This also de-energizes the magnet, so a held weight is released.
+        The magnet is left as it is: if it is energized it stays energized, so
+        a held weight is not dropped. Use MAGNET OFF to release it.
         """
         self._jogging = False
         self.engine.abort()
-        self._message("stopped")
+        self._message("stopped (magnet left as it was)")
 
     def _start_loop(self) -> None:
         self._call(
@@ -430,6 +469,12 @@ class Gui(QMainWindow, Ui_MainWindow):
         jog_ok = not faulted and not busy and stage == "idle"
         self.btnJogExtend.setEnabled(jog_ok)
         self.btnJogRetract.setEnabled(jog_ok)
+        magnet_on = out["magnet"] == "on"
+        manual_ok = not busy and stage == "idle"
+        self.btnMagnetOn.setEnabled(manual_ok and not faulted and not magnet_on)
+        self.btnMagnetOff.setEnabled(manual_ok and magnet_on)
+        self._set("lblManualMagnetState", "ENERGIZED" if magnet_on else "OFF",
+                  "active" if magnet_on else "unknown")
         self._set("lblManualJogPermission", "JOG ALLOWED" if jog_ok else "JOG BLOCKED",
                   "clear" if jog_ok else "warning")
         self._set("lblAct1Command", out["drop"].upper(),
